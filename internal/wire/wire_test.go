@@ -1,6 +1,10 @@
 package wire
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestValidateIdentifier(t *testing.T) {
 	valid := []string{
@@ -61,5 +65,23 @@ func TestContainsFileScheme(t *testing.T) {
 	}
 	if ContainsFileScheme("https://example.com/file/list") {
 		t.Error("unexpected match for https URL")
+	}
+}
+
+func TestExecEventJSONContract(t *testing.T) {
+	ka, err := json.Marshal(ExecEvent{Type: ExecEventKeepalive})
+	if err != nil {
+		t.Fatalf("marshal keepalive: %v", err)
+	}
+	if string(ka) != `{"type":"keepalive"}` {
+		t.Fatalf("keepalive JSON = %s, want {\"type\":\"keepalive\"}", string(ka))
+	}
+
+	res, err := json.Marshal(ExecEvent{Type: ExecEventResult, ExitCode: 0, Stdout: "ok", Truncated: false})
+	if err != nil {
+		t.Fatalf("marshal result: %v", err)
+	}
+	if !strings.Contains(string(res), `"exitCode":0`) || !strings.Contains(string(res), `"truncated":false`) {
+		t.Fatalf("result JSON missing explicit zero fields: %s", string(res))
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/fengwk/chrome-hub/internal/argspec"
 	"github.com/fengwk/chrome-hub/internal/wire"
 )
 
@@ -426,6 +427,24 @@ func ValidateExecArgv(argv []string) *wire.ErrorEnvelope {
 		}
 	}
 
+	// Validate all known command path arguments stay syntactically inside workdir.
+	for _, p := range argspec.Inspect(argv) {
+		if pathErr := ValidateRelativePathSyntax(p.Value); pathErr != nil {
+			return pathErr
+		}
+	}
+
+	return nil
+}
+
+// ValidateWorkDirPaths checks every known path argument in argv against workDir
+// on disk, rejecting symlinks that resolve outside workDir.
+func ValidateWorkDirPaths(workDir string, argv []string) *wire.ErrorEnvelope {
+	for _, p := range argspec.Inspect(argv) {
+		if _, err := ResolveWorkDirPath(workDir, p.Value); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

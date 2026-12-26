@@ -72,6 +72,9 @@ func TestValidateExecArgvRejected(t *testing.T) {
 		{"denied nested batch close --all", []string{"batch", "click @e1", "close --all"}, wire.CodeCommandNotAllowed},
 		{"denied nested batch tab adopt", []string{"batch", "tab adopt t1"}, wire.CodeCommandNotAllowed},
 		{"denied nested batch --executable-path", []string{"batch", "--executable-path /bin/sh open https://example.com"}, wire.CodeFlagNotAllowed},
+		{"denied upload abs path", []string{"upload", "@e1", "/etc/passwd"}, wire.CodePathNotAllowed},
+		{"denied upload traversal", []string{"upload", "@e1", "../other/Cookies"}, wire.CodePathNotAllowed},
+		{"denied download abs path", []string{"download", "@e2", "/tmp/escape.mp4"}, wire.CodePathNotAllowed},
 	}
 
 	for _, tc := range tests {

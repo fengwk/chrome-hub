@@ -1,21 +1,16 @@
 package server
 
 import (
-	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/fengwk/chrome-hub/internal/buildinfo"
-	"github.com/fengwk/chrome-hub/internal/guard"
+	"github.com/fengwk/chrome-hub/internal/runtime"
 	"github.com/fengwk/chrome-hub/internal/serverconfig"
 	"github.com/fengwk/chrome-hub/internal/wire"
 )
@@ -25,36 +20,58 @@ const (
 	requestIDHeader         = "X-Request-Id"
 )
 
-type requestIDKey struct{}
-
 // Server wraps the chrome-hub HTTP API and its dependencies.
 type Server struct {
 	cfg     serverconfig.Config
+	deps    Deps
 	logger  *slog.Logger
 	handler http.Handler
 }
 
-// New constructs a Server with middleware and all planned HTTP routes wired.
-func New(cfg serverconfig.Config, logger *slog.Logger) *Server {
+// New constructs a Server with middleware and all HTTP routes wired.
+func New(cfg serverconfig.Config, deps Deps, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
 
 	s := &Server{
 		cfg:    cfg,
+		deps:   deps,
 		logger: logger,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
-	mux.HandleFunc("GET /metrics", s.handleNotImplemented("metrics endpoint is not implemented yet"))
-	mux.HandleFunc("GET /v1/browsers", s.handleNotImplemented("browsers listing requires runtime/store (M1)"))
-	mux.HandleFunc("GET /v1/sessions", s.handleNotImplemented("sessions listing requires session manager (M1)"))
-	mux.HandleFunc("POST /v1/browsers/{browser}/sessions/{session}/exec", s.handleExec)
-	mux.HandleFunc("PUT /v1/browsers/{browser}/sessions/{session}/files/in/{sha256}", s.handleUploadFile)
-	mux.HandleFunc("GET /v1/browsers/{browser}/sessions/{session}/files/{path...}", s.handleDownloadFile)
-	mux.HandleFunc("DELETE /v1/browsers/{browser}/sessions/{session}", s.handleDeleteSession)
-	mux.HandleFunc("/v1/admin/", s.handleNotImplemented("admin endpoints are not implemented yet"))
+	mux.HandleFunc("GET /metrics", s.requireAdmin(s.handleMetrics))
+
+	// Data-plane API (Bearer API key or Admin key).
+	mux.HandleFunc("GET /v1/browsers", s.requireBearer(s.handleListBrowsers))
+	mux.HandleFunc("GET /v1/sessions", s.requireBearer(s.handleListSessions))
+	mux.HandleFunc("POST /v1/browsers/{browser}/sessions/{session}/exec", s.requireBearer(s.handleExec))
+	mux.HandleFunc("PUT /v1/browsers/{browser}/sessions/{session}/files/in/{sha256}", s.requireBearer(s.handleUploadFile))
+	mux.HandleFunc("GET /v1/browsers/{browser}/sessions/{session}/files/{path...}", s.requireBearer(s.handleDownloadFile))
+	mux.HandleFunc("DELETE /v1/browsers/{browser}/sessions/{session}", s.requireBearer(s.handleDeleteSession))
+
+	// Control-plane API (Admin key only).
+	mux.HandleFunc("GET /v1/admin/browsers", s.requireAdmin(s.handleAdminListBrowsers))
+	mux.HandleFunc("POST /v1/admin/browsers", s.requireAdmin(s.handleAdminCreateBrowser))
+	mux.HandleFunc("GET /v1/admin/browsers/{browser}", s.requireAdmin(s.handleAdminGetBrowser))
+	mux.HandleFunc("PUT /v1/admin/browsers/{browser}", s.requireAdmin(s.handleAdminUpdateBrowser))
+	mux.HandleFunc("DELETE /v1/admin/browsers/{browser}", s.requireAdmin(s.handleAdminDeleteBrowser))
+	mux.HandleFunc("POST /v1/admin/browsers/{browser}/start", s.requireAdmin(s.handleAdminStartBrowser))
+	mux.HandleFunc("POST /v1/admin/browsers/{browser}/stop", s.requireAdmin(s.handleAdminStopBrowser))
+	mux.HandleFunc("POST /v1/admin/browsers/{browser}/restart", s.requireAdmin(s.handleAdminRestartBrowser))
+	mux.HandleFunc("POST /v1/admin/browsers/{browser}/vnc/ticket", s.requireAdmin(s.handleNotImplemented("VNC ticket endpoint is not implemented yet (M3)")))
+	mux.HandleFunc("GET /v1/admin/browsers/{browser}/vnc", s.handleNotImplemented("VNC WebSocket proxy is not implemented yet (M3)"))
+
+	mux.HandleFunc("GET /v1/admin/keys", s.requireAdmin(s.handleAdminListKeys))
+	mux.HandleFunc("POST /v1/admin/keys", s.requireAdmin(s.handleAdminCreateKey))
+	mux.HandleFunc("PUT /v1/admin/keys/{id}", s.requireAdmin(s.handleAdminUpdateKey))
+	mux.HandleFunc("DELETE /v1/admin/keys/{id}", s.requireAdmin(s.handleAdminDeleteKey))
+
+	mux.HandleFunc("GET /v1/admin/settings/{key}", s.requireAdmin(s.handleAdminGetSetting))
+	mux.HandleFunc("PUT /v1/admin/settings/{key}", s.requireAdmin(s.handleAdminPutSetting))
+
 	mux.HandleFunc("/", s.handleNotFound)
 
 	s.handler = s.requestIDMiddleware(s.recoverMiddleware(s.accessLogMiddleware(mux)))
@@ -88,102 +105,55 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
-	browser := r.PathValue("browser")
-	session := r.PathValue("session")
-	if err := wire.ValidateIdentifier("browser", browser); err != nil {
-		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Store == nil {
+		writeError(w, http.StatusNotImplemented, wire.NewError(wire.CodeNotImplemented, "store is not configured", false))
 		return
 	}
-	if err := wire.ValidateIdentifier("session", session); err != nil {
-		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
+	profiles, err := s.deps.Store.ListProfiles(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, wire.NewError(wire.CodeInternalError, err.Error(), false))
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxExecRequestBodyBytes)
-	var req wire.ExecRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeError(w, http.StatusRequestEntityTooLarge, wire.NewError(wire.CodeInvalidRequest, "request body exceeds maximum size", false))
-			return
+	var b strings.Builder
+	b.WriteString("# HELP chrome_hub_profile_running Whether the profile Chrome process is running (1) or not (0).\n")
+	b.WriteString("# TYPE chrome_hub_profile_running gauge\n")
+	b.WriteString("# HELP chrome_hub_profile_sessions Active sessions per profile.\n")
+	b.WriteString("# TYPE chrome_hub_profile_sessions gauge\n")
+	b.WriteString("# HELP chrome_hub_profile_tabs Open page tabs per profile.\n")
+	b.WriteString("# TYPE chrome_hub_profile_tabs gauge\n")
+	b.WriteString("# HELP chrome_hub_profile_memory_mb Chrome process-group RSS in MiB.\n")
+	b.WriteString("# TYPE chrome_hub_profile_memory_mb gauge\n")
+	b.WriteString("# HELP chrome_hub_profile_workdir_bytes Disk bytes used by session workdirs.\n")
+	b.WriteString("# TYPE chrome_hub_profile_workdir_bytes gauge\n")
+
+	for _, p := range profiles {
+		running := 0
+		var metrics runtime.Metrics
+		if s.deps.Runtime != nil {
+			info := s.deps.Runtime.Status(p.ID)
+			if info.Status == runtime.StatusRunning {
+				running = 1
+				metrics = s.deps.Runtime.SampleMetrics(r.Context(), p.ID)
+			}
 		}
-		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, fmt.Sprintf("invalid exec request JSON: %v", err), false))
-		return
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, "request body must contain a single JSON object", false))
-		return
+		sessions := 0
+		var workBytes int64
+		if s.deps.Sessions != nil {
+			sessions = s.deps.Sessions.ActiveCount(p.ID)
+			workBytes = s.deps.Sessions.WorkDirBytes(p.ID)
+		}
+		fmt.Fprintf(&b, "chrome_hub_profile_running{browser=%q} %d\n", p.ID, running)
+		fmt.Fprintf(&b, "chrome_hub_profile_sessions{browser=%q} %d\n", p.ID, sessions)
+		fmt.Fprintf(&b, "chrome_hub_profile_tabs{browser=%q} %d\n", p.ID, metrics.Tabs)
+		fmt.Fprintf(&b, "chrome_hub_profile_memory_mb{browser=%q} %d\n", p.ID, metrics.MemoryMB)
+		fmt.Fprintf(&b, "chrome_hub_profile_workdir_bytes{browser=%q} %d\n", p.ID, workBytes)
 	}
 
-	if envErr := guard.ValidateExecArgv(req.Argv); envErr != nil {
-		writeError(w, http.StatusBadRequest, *envErr)
-		return
-	}
-
-	writeError(w, http.StatusNotImplemented, wire.NewError(
-		wire.CodeNotImplemented,
-		"remote exec runtime is not implemented yet (M1)",
-		false,
-	))
-}
-
-func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
-	if err := wire.ValidateIdentifier("browser", r.PathValue("browser")); err != nil {
-		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
-		return
-	}
-	if err := wire.ValidateIdentifier("session", r.PathValue("session")); err != nil {
-		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
-		return
-	}
-	if err := wire.ValidateSHA256(r.PathValue("sha256")); err != nil {
-		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
-		return
-	}
-	writeError(w, http.StatusNotImplemented, wire.NewError(
-		wire.CodeNotImplemented,
-		"file upload storage is not implemented yet (M1)",
-		false,
-	))
-}
-
-func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
-	if err := wire.ValidateIdentifier("browser", r.PathValue("browser")); err != nil {
-		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
-		return
-	}
-	if err := wire.ValidateIdentifier("session", r.PathValue("session")); err != nil {
-		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
-		return
-	}
-	if envErr := guard.ValidateRelativePathSyntax(r.PathValue("path")); envErr != nil {
-		writeError(w, http.StatusBadRequest, *envErr)
-		return
-	}
-	writeError(w, http.StatusNotImplemented, wire.NewError(
-		wire.CodeNotImplemented,
-		"file download storage is not implemented yet (M1)",
-		false,
-	))
-}
-
-func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
-	if err := wire.ValidateIdentifier("browser", r.PathValue("browser")); err != nil {
-		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
-		return
-	}
-	if err := wire.ValidateIdentifier("session", r.PathValue("session")); err != nil {
-		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
-		return
-	}
-	writeError(w, http.StatusNotImplemented, wire.NewError(
-		wire.CodeNotImplemented,
-		"session teardown is not implemented yet (M1)",
-		false,
-	))
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, b.String())
 }
 
 func (s *Server) handleNotImplemented(message string) http.HandlerFunc {
@@ -198,87 +168,6 @@ func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
 		fmt.Sprintf("route not found: %s %s", r.Method, r.URL.Path),
 		false,
 	))
-}
-
-func (s *Server) requestIDMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reqID := strings.TrimSpace(r.Header.Get(requestIDHeader))
-		if reqID == "" || len(reqID) > 64 {
-			reqID = generateRequestID()
-		}
-		w.Header().Set(requestIDHeader, reqID)
-		ctx := context.WithValue(r.Context(), requestIDKey{}, reqID)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
-
-func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer func() {
-			if rec := recover(); rec != nil {
-				s.logger.Error("http handler panic",
-					"request_id", requestIDFromContext(r.Context()),
-					"method", r.Method,
-					"path", r.URL.Path,
-					"panic", fmt.Sprint(rec),
-					"stack", string(debug.Stack()),
-				)
-				writeError(w, http.StatusInternalServerError, wire.NewError(
-					wire.CodeInternalError,
-					"internal server error",
-					false,
-				))
-			}
-		}()
-		next.ServeHTTP(w, r)
-	})
-}
-
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-}
-
-func (r *statusRecorder) WriteHeader(code int) {
-	r.status = code
-	r.ResponseWriter.WriteHeader(code)
-}
-
-func (r *statusRecorder) Flush() {
-	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
-	}
-}
-
-func (s *Server) accessLogMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(rec, r)
-		// Never log Authorization headers or request bodies (may contain secrets/passwords).
-		s.logger.Info("http request",
-			"request_id", requestIDFromContext(r.Context()),
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", rec.status,
-			"duration_ms", time.Since(start).Milliseconds(),
-		)
-	})
-}
-
-func requestIDFromContext(ctx context.Context) string {
-	if v, ok := ctx.Value(requestIDKey{}).(string); ok {
-		return v
-	}
-	return ""
-}
-
-func generateRequestID() string {
-	var b [12]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("req-%d", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(b[:])
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ const (
 	CodeForbidden            = "forbidden"
 	CodeNotFound             = "not_found"
 	CodeProfileBusy          = "profile_busy"
+	CodeProfileNotRunning    = "profile_not_running"
 	CodeQuotaExceeded        = "quota_exceeded"
 	CodeNotImplemented       = "not_implemented"
 	CodeInternalError        = "internal_error"
@@ -110,11 +112,23 @@ const (
 // ExecEvent is one NDJSON line returned by POST .../exec.
 type ExecEvent struct {
 	Type      string     `json:"type"`
-	ExitCode  int        `json:"exitCode,omitempty"`
+	ExitCode  int        `json:"exitCode"`
 	Stdout    string     `json:"stdout,omitempty"`
 	Stderr    string     `json:"stderr,omitempty"`
-	Truncated bool       `json:"truncated,omitempty"`
+	Truncated bool       `json:"truncated"`
 	Artifacts []Artifact `json:"artifacts,omitempty"`
+}
+
+// MarshalJSON encodes keepalive frames minimally while ensuring result frames
+// always include explicit exitCode and truncated fields even when 0/false.
+func (e ExecEvent) MarshalJSON() ([]byte, error) {
+	if e.Type == ExecEventKeepalive {
+		return json.Marshal(struct {
+			Type string `json:"type"`
+		}{Type: e.Type})
+	}
+	type resultAlias ExecEvent
+	return json.Marshal(resultAlias(e))
 }
 
 // ValidateIdentifier validates a browser profile ID or session name.

@@ -8,12 +8,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/fengwk/chrome-hub/internal/auth"
 	"github.com/fengwk/chrome-hub/internal/buildinfo"
+	"github.com/fengwk/chrome-hub/internal/runtime"
 	"github.com/fengwk/chrome-hub/internal/server"
 	"github.com/fengwk/chrome-hub/internal/serverconfig"
+	"github.com/fengwk/chrome-hub/internal/session"
+	"github.com/fengwk/chrome-hub/internal/store"
 )
 
 func main() {
@@ -29,16 +34,60 @@ func main() {
 	}
 
 	logger := newLogger(cfg.LogLevel)
-	srv := server.New(cfg, logger)
+
+	dbPath := filepath.Join(cfg.DataDir, "chrome-hub.db")
+	db, err := store.Open(dbPath)
+	if err != nil {
+		logger.Error("failed to open sqlite store", "path", dbPath, "error", err)
+		os.Exit(1)
+	}
+	defer func() {
+		if closeErr := db.Close(); closeErr != nil {
+			logger.Warn("close sqlite store returned error", "error", closeErr)
+		}
+	}()
+
+	var sessMgr *session.Manager
+	rtMgr := runtime.NewManager(
+		cfg.DataDir,
+		cfg.SocketDir,
+		logger,
+		runtime.WithOnProfileReset(func(profileID string) {
+			if sessMgr != nil {
+				sessMgr.ResetProfile(profileID)
+			}
+		}),
+	)
+
+	sessMgr = session.NewManager(session.Config{
+		DataDir:            cfg.DataDir,
+		DefaultMaxSessions: cfg.DefaultMaxSessions,
+		IdleTTL:            cfg.SessionIdleTTL,
+		MaxOutputBytes:     cfg.MaxOutputBytes,
+		QuotaBytes:         cfg.SessionQuotaBytes,
+		ChromeUseBinary:    cfg.ChromeUseBinaryPath,
+	}, rtMgr, db, logger)
+
+	authenticator := auth.New(cfg.AdminKey, db)
+	srv := server.New(cfg, server.Deps{
+		Auth:     authenticator,
+		Store:    db,
+		Runtime:  rtMgr,
+		Sessions: sessMgr,
+	}, logger)
 	httpServer := srv.NewHTTPServer()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// Auto-start all persisted enabled profiles on boot.
+	autoStartProfiles(ctx, db, rtMgr, logger)
+
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("chrome-hub-server listening",
 			"addr", cfg.ListenAddr,
+			"data_dir", cfg.DataDir,
 			"version", buildinfo.Version,
 			"commit", buildinfo.Commit,
 		)
@@ -52,18 +101,42 @@ func main() {
 	case serveErr := <-errCh:
 		if serveErr != nil {
 			logger.Error("server exited with error", "error", serveErr)
+			shutdownAll(httpServer, sessMgr, rtMgr, logger)
 			os.Exit(1)
 		}
 	case <-ctx.Done():
 		logger.Info("shutdown signal received")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			logger.Error("graceful shutdown failed", "error", err)
-			os.Exit(1)
-		}
+		shutdownAll(httpServer, sessMgr, rtMgr, logger)
 		logger.Info("server stopped cleanly")
 	}
+}
+
+func autoStartProfiles(ctx context.Context, db *store.Store, rtMgr *runtime.Manager, logger *slog.Logger) {
+	profiles, err := db.ListProfiles(ctx)
+	if err != nil {
+		logger.Error("failed to list profiles on startup", "error", err)
+		return
+	}
+	for _, p := range profiles {
+		if !p.Enabled {
+			continue
+		}
+		startCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		if _, err := rtMgr.Start(startCtx, p); err != nil {
+			logger.Error("failed to auto-start profile", "browser", p.ID, "error", err)
+		}
+		cancel()
+	}
+}
+
+func shutdownAll(httpServer *http.Server, sessMgr *session.Manager, rtMgr *runtime.Manager, logger *slog.Logger) {
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		logger.Warn("http server graceful shutdown error", "error", err)
+	}
+	sessMgr.Close()
+	rtMgr.Shutdown(shutdownCtx)
 }
 
 func newLogger(levelStr string) *slog.Logger {

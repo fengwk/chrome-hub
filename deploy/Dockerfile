@@ -49,3 +49,36 @@ RUN useradd -m -s /bin/bash -u 10001 chromehub \
 USER chromehub
 WORKDIR /data
 ENTRYPOINT ["/usr/bin/tini", "--"]
+
+FROM golang:1.27-bookworm AS go-build
+
+ARG GOPROXY=https://proxy.golang.org,direct
+ARG VERSION=dev
+ARG COMMIT=none
+ARG BUILT_AT=unknown
+
+ENV GOPROXY=${GOPROXY} \
+    CGO_ENABLED=0 \
+    GOOS=linux
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+
+RUN go build -trimpath \
+    -ldflags "-s -w -X github.com/fengwk/chrome-hub/internal/buildinfo.Version=${VERSION} -X github.com/fengwk/chrome-hub/internal/buildinfo.Commit=${COMMIT} -X github.com/fengwk/chrome-hub/internal/buildinfo.BuiltAt=${BUILT_AT}" \
+    -o /out/chrome-hub-server ./cmd/chrome-hub-server
+
+FROM runtime-base AS runtime
+
+COPY --from=go-build /out/chrome-hub-server /usr/local/bin/chrome-hub-server
+
+EXPOSE 8080
+ENV CHROME_HUB_LISTEN_ADDR=0.0.0.0:8080 \
+    CHROME_HUB_DATA_DIR=/data \
+    CHROME_HUB_SOCKET_DIR=/run/chrome-hub
+
+CMD ["/usr/local/bin/chrome-hub-server"]
