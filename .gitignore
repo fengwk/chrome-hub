@@ -1,0 +1,21 @@
+# Build outputs
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.out
+
+# Local runtime & secrets
+/data/
+/.secrets/
+*.db
+*.db-wal
+*.db-shm
+
+# Editor & OS
+.DS_Store
+.idea/
+.vscode/
+.workspace/
+*.swp
