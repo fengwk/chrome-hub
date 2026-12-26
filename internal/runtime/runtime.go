@@ -695,7 +695,9 @@ func waitForCDPReady(ctx context.Context, port int, done <-chan error) error {
 	return fmt.Errorf("timed out waiting for Chrome CDP on 127.0.0.1:%d", port)
 }
 
-// sumProcessGroupRSSMB sums VmRSS across all Linux processes belonging to pgid.
+// sumProcessGroupRSSMB sums proportional memory (Pss from smaps_rollup, falling
+// back to VmRSS from status) across all Linux processes belonging to pgid so
+// shared Chrome binary pages are not multiply counted across helper processes.
 func sumProcessGroupRSSMB(pgid int) int {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -713,23 +715,34 @@ func sumProcessGroupRSSMB(pgid int) int {
 		if p, err := syscall.Getpgid(pid); err != nil || p != pgid {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "status"))
-		if err != nil {
+		if kb, ok := readProcKB(filepath.Join("/proc", entry.Name(), "smaps_rollup"), "Pss:"); ok {
+			totalKB += kb
 			continue
 		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.HasPrefix(line, "VmRSS:") {
-				fields := strings.Fields(line)
-				if len(fields) >= 2 {
-					if kb, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
-						totalKB += kb
-					}
-				}
-				break
-			}
+		if kb, ok := readProcKB(filepath.Join("/proc", entry.Name(), "status"), "VmRSS:"); ok {
+			totalKB += kb
 		}
 	}
 	return int(totalKB / 1024)
+}
+
+func readProcKB(path, prefix string) (int64, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, prefix) {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				if kb, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
+					return kb, true
+				}
+			}
+			break
+		}
+	}
+	return 0, false
 }
 
 func firstOr(v, fallback string) string {

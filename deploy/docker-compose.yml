@@ -1,0 +1,33 @@
+services:
+  chrome-hub:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: chrome-hub:latest
+    container_name: chrome-hub
+    restart: unless-stopped
+    shm_size: 2gb
+    security_opt:
+      - seccomp=unconfined
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      CHROME_HUB_LISTEN_ADDR: "0.0.0.0:8080"
+      CHROME_HUB_ADMIN_KEY: "${CHROME_HUB_ADMIN_KEY:?set CHROME_HUB_ADMIN_KEY}"
+      CHROME_HUB_DATA_DIR: "/data"
+      CHROME_HUB_SOCKET_DIR: "/run/chrome-hub"
+      CHROME_HUB_ALLOWED_ORIGINS: "${CHROME_HUB_ALLOWED_ORIGINS:-}"
+      CHROME_HUB_DEFAULT_MAX_SESSIONS: "${CHROME_HUB_DEFAULT_MAX_SESSIONS:-4}"
+      CHROME_HUB_SESSION_IDLE_TTL: "${CHROME_HUB_SESSION_IDLE_TTL:-30m}"
+      CHROME_HUB_LOG_LEVEL: "${CHROME_HUB_LOG_LEVEL:-info}"
+    volumes:
+      - chrome_hub_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  chrome_hub_data:

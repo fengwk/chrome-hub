@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>chrome-hub</title>
+  <script>
+    (function () {
+      var pref = "system";
+      try { pref = localStorage.getItem("chrome-hub-theme") || "system"; } catch (_) {}
+      var dark = pref === "dark" || (pref === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles/tokens.css" />
+  <link rel="stylesheet" href="/styles/base.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1 class="brand-title">chrome-hub</h1>
+        <span id="hub-version" class="brand-version"></span>
+      </div>
+      <div class="topbar-controls">
+        <nav id="main-nav" class="nav-tabs hidden" aria-label="Primary">
+          <button type="button" class="nav-tab active" data-view="profiles">Profiles</button>
+          <button type="button" class="nav-tab" data-view="keys">API Keys</button>
+        </nav>
+        <div id="theme-switcher" class="theme-switcher" role="group" aria-label="Theme">
+          <button type="button" class="theme-btn" data-theme-pref="light">Light</button>
+          <button type="button" class="theme-btn" data-theme-pref="dark">Dark</button>
+          <button type="button" class="theme-btn" data-theme-pref="system">Auto</button>
+        </div>
+        <button id="logout-btn" type="button" class="btn btn-sm hidden">退出登录</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="auth-gate" class="auth-wrap hidden">
+      <div class="card card-pad">
+        <h2 class="auth-title">管理员登录</h2>
+        <p class="section-subtitle">输入服务端配置的 <code>CHROME_HUB_ADMIN_KEY</code> 以管理 Profile、API Key 与 VNC 登录。</p>
+        <form id="auth-form" class="form-stack" style="margin-top: 16px;">
+          <div class="field">
+            <label for="admin-key-input">Admin Key</label>
+            <input id="admin-key-input" type="password" class="mono" autocomplete="current-password" placeholder="粘贴 CHROME_HUB_ADMIN_KEY" required />
+          </div>
+          <div id="auth-error" class="profile-error hidden"></div>
+          <button type="submit" class="btn btn-primary">验证并进入</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="view-profiles" class="hidden"></section>
+    <section id="view-keys" class="hidden"></section>
+  </main>
+
+  <div id="modal-root"></div>
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

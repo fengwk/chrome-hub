@@ -1,0 +1,90 @@
+/* Unified theme tokens for chrome-hub Web Admin UI.
+ * Light = claude (warm terracotta), Dark = terminal (green-on-black).
+ * This file is the SOLE source of colors, radii, typography, and shadows.
+ * Components and stylesheets MUST consume only these semantic CSS variables.
+ */
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #faf9f5;
+  --surface: #f5f4ed;
+  --surface-2: #efede6;
+  --line: #e8e6dc;
+  --line-2: #dad9d4;
+
+  --fg-1: #141413;
+  --fg-2: #3d3d3a;
+  --fg-3: #5f5e58;
+  --fg-4: #6b6961;
+
+  --accent: #a84624;
+  --accent-2: #bb5a35;
+  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+  --on-accent: #faf9f5;
+
+  --ok: #576b3c;
+  --ok-soft: color-mix(in srgb, var(--ok) 12%, transparent);
+  --warn: #815b26;
+  --warn-soft: color-mix(in srgb, var(--warn) 12%, transparent);
+  --danger: #96382f;
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
+  --info: #3b6692;
+  --info-soft: color-mix(in srgb, var(--info) 12%, transparent);
+
+  --backdrop: color-mix(in srgb, var(--fg-1) 42%, transparent);
+  --vnc-bg: #141413;
+
+  --radius: 10px;
+  --radius-sm: 6px;
+
+  --font-display: "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+
+  --shadow-sm: 0 1px 2px color-mix(in srgb, var(--fg-1) 6%, transparent);
+  --shadow-lg: 0 16px 40px color-mix(in srgb, var(--fg-1) 16%, transparent);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0a0e0b;
+  --surface: #0e1410;
+  --surface-2: #142018;
+  --line: #1c2b21;
+  --line-2: #2a4233;
+
+  --fg-1: #e2f5e7;
+  --fg-2: #bdd7c4;
+  --fg-3: #93b39d;
+  --fg-4: #7c9c86;
+
+  --accent: #5af78e;
+  --accent-2: #6de18b;
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --on-accent: #0a0e0b;
+
+  --ok: #0bdac9;
+  --ok-soft: color-mix(in srgb, var(--ok) 14%, transparent);
+  --warn: #e7b643;
+  --warn-soft: color-mix(in srgb, var(--warn) 14%, transparent);
+  --danger: #ff8a82;
+  --danger-soft: color-mix(in srgb, var(--danger) 14%, transparent);
+  --info: #80c5ff;
+  --info-soft: color-mix(in srgb, var(--info) 14%, transparent);
+
+  --backdrop: color-mix(in srgb, var(--bg) 78%, transparent);
+  --vnc-bg: #050806;
+
+  --radius: 0px;
+  --radius-sm: 0px;
+
+  --font-display: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+
+  --shadow-sm: none;
+  --shadow-lg: 0 0 0 1px var(--line-2);
+}

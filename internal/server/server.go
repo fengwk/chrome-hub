@@ -61,8 +61,8 @@ func New(cfg serverconfig.Config, deps Deps, logger *slog.Logger) *Server {
 	mux.HandleFunc("POST /v1/admin/browsers/{browser}/start", s.requireAdmin(s.handleAdminStartBrowser))
 	mux.HandleFunc("POST /v1/admin/browsers/{browser}/stop", s.requireAdmin(s.handleAdminStopBrowser))
 	mux.HandleFunc("POST /v1/admin/browsers/{browser}/restart", s.requireAdmin(s.handleAdminRestartBrowser))
-	mux.HandleFunc("POST /v1/admin/browsers/{browser}/vnc/ticket", s.requireAdmin(s.handleNotImplemented("VNC ticket endpoint is not implemented yet (M3)")))
-	mux.HandleFunc("GET /v1/admin/browsers/{browser}/vnc", s.handleNotImplemented("VNC WebSocket proxy is not implemented yet (M3)"))
+	mux.HandleFunc("POST /v1/admin/browsers/{browser}/vnc/ticket", s.requireAdmin(s.handleAdminVNCTicket))
+	mux.HandleFunc("GET /v1/admin/browsers/{browser}/vnc", s.handleAdminVNCWS)
 
 	mux.HandleFunc("GET /v1/admin/keys", s.requireAdmin(s.handleAdminListKeys))
 	mux.HandleFunc("POST /v1/admin/keys", s.requireAdmin(s.handleAdminCreateKey))
@@ -72,7 +72,7 @@ func New(cfg serverconfig.Config, deps Deps, logger *slog.Logger) *Server {
 	mux.HandleFunc("GET /v1/admin/settings/{key}", s.requireAdmin(s.handleAdminGetSetting))
 	mux.HandleFunc("PUT /v1/admin/settings/{key}", s.requireAdmin(s.handleAdminPutSetting))
 
-	mux.HandleFunc("/", s.handleNotFound)
+	mux.HandleFunc("/", s.handleRootFallback)
 
 	s.handler = s.requestIDMiddleware(s.recoverMiddleware(s.accessLogMiddleware(mux)))
 	return s
@@ -156,10 +156,12 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, b.String())
 }
 
-func (s *Server) handleNotImplemented(message string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, http.StatusNotImplemented, wire.NewError(wire.CodeNotImplemented, message, false))
+func (s *Server) handleRootFallback(w http.ResponseWriter, r *http.Request) {
+	if s.deps.WebUI != nil && !strings.HasPrefix(r.URL.Path, "/v1/") && r.URL.Path != "/v1" {
+		s.deps.WebUI.ServeHTTP(w, r)
+		return
 	}
+	s.handleNotFound(w, r)
 }
 
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {

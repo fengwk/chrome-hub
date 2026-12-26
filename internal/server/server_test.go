@@ -23,6 +23,8 @@ import (
 	"github.com/fengwk/chrome-hub/internal/serverconfig"
 	"github.com/fengwk/chrome-hub/internal/session"
 	"github.com/fengwk/chrome-hub/internal/store"
+	"github.com/fengwk/chrome-hub/internal/vnc"
+	"github.com/fengwk/chrome-hub/internal/webui"
 	"github.com/fengwk/chrome-hub/internal/wire"
 )
 
@@ -129,6 +131,8 @@ func newFullTestEnv(t *testing.T, runFn func(context.Context, session.RunRequest
 		Store:    db,
 		Runtime:  rtMgr,
 		Sessions: sessMgr,
+		VNC:      vnc.NewManager(rtMgr, cfg.AllowedOrigins, logger),
+		WebUI:    webui.Handler(),
 	}, logger)
 
 	return &testEnv{
@@ -262,10 +266,28 @@ func TestAdminCRUDKeyScopingAndBrowserDiscovery(t *testing.T) {
 		t.Fatalf("/metrics unexpected: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// VNC remains honestly 501 until M3
+	// VNC ticket issuance succeeds for running profile and never leaks ticket in logs
 	rec = env.do(http.MethodPost, "/v1/admin/browsers/work/vnc/ticket", testAdminKey, nil)
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("vnc ticket = %d, want 501", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("vnc ticket = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var tkResp struct {
+		Success bool   `json:"success"`
+		Ticket  string `json:"ticket"`
+		Browser string `json:"browser"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &tkResp); err != nil || !tkResp.Success || len(tkResp.Ticket) != 64 {
+		t.Fatalf("unexpected vnc ticket response: %s", rec.Body.String())
+	}
+
+	// Root serves embedded Web Admin UI while unknown /v1 route still returns JSON 404
+	rec = env.do(http.MethodGet, "/", "", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "tokens.css") {
+		t.Fatalf("GET / webui = %d", rec.Code)
+	}
+	rec = env.do(http.MethodGet, "/v1/does-not-exist", "", nil)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), wire.CodeNotFound) {
+		t.Fatalf("GET /v1/does-not-exist = %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

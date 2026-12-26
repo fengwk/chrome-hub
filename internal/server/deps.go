@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"io"
+	"net/http"
 
 	"github.com/fengwk/chrome-hub/internal/auth"
 	"github.com/fengwk/chrome-hub/internal/runtime"
 	"github.com/fengwk/chrome-hub/internal/session"
 	"github.com/fengwk/chrome-hub/internal/store"
+	"github.com/fengwk/chrome-hub/internal/vnc"
 	"github.com/fengwk/chrome-hub/internal/wire"
 )
 
@@ -55,6 +57,12 @@ type SessionManager interface {
 	WorkDirBytes(browser string) int64
 }
 
+// VNCProxy manages single-use VNC tickets and WebSocket-to-RFB proxying.
+type VNCProxy interface {
+	IssueTicket(browser string) (vnc.Ticket, int, *wire.ErrorEnvelope)
+	ServeWS(w http.ResponseWriter, r *http.Request, browser string)
+}
+
 // Deps bundles Server collaborators. Any nil field leaves its dependent endpoints
 // returning 501 not_implemented instead of panicking.
 type Deps struct {
@@ -62,4 +70,6 @@ type Deps struct {
 	Store    Store
 	Runtime  Runtime
 	Sessions SessionManager
+	VNC      VNCProxy
+	WebUI    http.Handler
 }

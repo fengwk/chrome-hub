@@ -19,6 +19,8 @@ import (
 	"github.com/fengwk/chrome-hub/internal/serverconfig"
 	"github.com/fengwk/chrome-hub/internal/session"
 	"github.com/fengwk/chrome-hub/internal/store"
+	"github.com/fengwk/chrome-hub/internal/vnc"
+	"github.com/fengwk/chrome-hub/internal/webui"
 )
 
 func main() {
@@ -69,11 +71,14 @@ func main() {
 	}, rtMgr, db, logger)
 
 	authenticator := auth.New(cfg.AdminKey, db)
+	vncMgr := vnc.NewManager(rtMgr, cfg.AllowedOrigins, logger)
 	srv := server.New(cfg, server.Deps{
 		Auth:     authenticator,
 		Store:    db,
 		Runtime:  rtMgr,
 		Sessions: sessMgr,
+		VNC:      vncMgr,
+		WebUI:    webui.Handler(),
 	}, logger)
 	httpServer := srv.NewHTTPServer()
 

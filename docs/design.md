@@ -2,7 +2,7 @@
 
 > 一句话：把多个已登录的 Chrome Profile 放到一台服务器上，Agent 和脚本用与 `chrome-use` 完全相同的命令远程操控。服务端只管浏览器、会话和文件，不理解任何站点业务。
 
-状态：设计定稿 · M0 实测全部通过 · 代码处于基础骨架阶段，可进入 M1 实现（见 §9 里程碑）
+状态：设计定稿 · M0–M3 已实现并通过真实 Chrome 全链路 Docker 验收（见 §9 里程碑）
 
 ## 1. 目标与非目标
 
@@ -281,9 +281,9 @@ deploy/                   Dockerfile、artifacts.lock.env、Chrome 策略（M0�
 | 阶段 | 内容 | 完成标准 |
 |---|---|---|
 | M0 实测（**已完成**） | Docker + Xvfb + 正式 Chrome `159.0.8154.112-1`，原版 `chrome-use v1.7.6` 以 `--cdp` 直连（脚本 [scripts/m0-verify.sh](../scripts/m0-verify.sh)） | **5/5 通过**：① `bot-detector.rebrowser.net` 16 项全绿 / 0 红（`runtimeEnableLeak`、`navigatorWebdriver`、`nativeTampering`、`workerConsistency` 全绿），`bot.sannysoft.com` 自动化标记全绿，CreepJS `0% headless / 0% stealth`，`chatgpt.com` 与 `jimeng.jianying.com` 直开完整首页；② 双 Session Tab 隔离与 VNC 人工页保护通过（跨 Session `tab select` / `tab close` 均被拒）；③ `target="_blank"` 弹窗准确归属 `s1`（`created`）、对 `s2` 为 `foreign`，`s1 close` 精准清理自身 2 个 Tab 且 `verifiedAbsent: true`；④ 后台 Tab `visibilityState=visible`、`rAF` 持续递增、表单填充与点击正常；⑤ Chrome 企业策略以 `ERR_BLOCKED_BY_ADMINISTRATOR` 拦截 `file:///etc/passwd` |
-| M1 服务端 | runtime、exec、guard、argspec、session、browsers、store、Key | 用 curl 跑通多 Profile、多 Session |
-| M2 CLI | chrome-hub-cli 与文件透明传输 | Agent 只换命令前缀，就能完成上传、下载、截图和 `script` |
-| M3 交付 | 管理页、noVNC、镜像发布、集成测试 | 可部署 |
+| M1 服务端（**已完成**） | `store`、`auth`、`argspec`、`guard`、`runtime`、`session`、`server`、多阶段 `Dockerfile`（[scripts/m1-verify.sh](../scripts/m1-verify.sh)） | **6/6 通过**：双真实 Chrome Profile 运行、Profile 级 Key 过滤与 403 隔离、多 Session 隔离与 429 `profile_busy`、透明上传/截图/206 Range 校验、`/metrics` 与密钥零泄露日志、`SIGTERM` 退出码 0 |
+| M2 CLI（**已完成**） | `hubcli` 透明文件上传去重、输出改写与 Range 续传下载、`--stdin` / `script -` / heredoc 透传（[scripts/m2-verify.sh](../scripts/m2-verify.sh)） | **5/5 通过**：真实 `bin/chrome-hub-cli` 驱动容器完成 `status` / `browsers` / `open` / 本地 `upload` / `screenshot` / `download` / `eval --stdin` / `script -`（含未映射产物回传） / JS heredoc / `session stop` |
+| M3 交付（**已完成**） | `vnc`（30s 单次消费票据 + Origin 校验 + WebSocket-to-RFB 代理）、`webui`（`go:embed` 统一 Light 陶土 / Dark 终端 Token + 自托管 noVNC）、`deploy/docker-compose.yml`（[scripts/m3-verify.sh](../scripts/m3-verify.sh)） | **4/4 通过**：真实 Chrome 驱动管理页登录、Light/Dark 计算 Token 与零硬编码测试全过、实时 noVNC 连接真实 `x11vnc`（`1280x900` canvas `已连接`）、403 跨源/401 伪造票据拦截与日志零泄露 |
 | 并行 | chrome-use fork 的 WS/SSE PR | 上游 issue 确认接口后提交 |
 | 后续 | chrome-hub-skills，迁移 my-opencli 业务 | 先迁 slack-image、jimeng，再迁 chatgpt（依赖 WS/SSE） |
 

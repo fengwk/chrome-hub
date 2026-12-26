@@ -298,6 +298,48 @@ func (s *Server) handleAdminRestartBrowser(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func (s *Server) handleAdminVNCTicket(w http.ResponseWriter, r *http.Request) {
+	if s.deps.VNC == nil {
+		writeError(w, http.StatusNotImplemented, wire.NewError(wire.CodeNotImplemented, "VNC proxy is not configured", false))
+		return
+	}
+	id := r.PathValue("browser")
+	if err := wire.ValidateIdentifier("browser", id); err != nil {
+		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
+		return
+	}
+	if s.deps.Store != nil {
+		if _, err := s.deps.Store.GetProfile(r.Context(), id); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+	}
+	tk, status, envErr := s.deps.VNC.IssueTicket(id)
+	if envErr != nil {
+		writeError(w, status, *envErr)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":          true,
+		"ticket":           tk.Token,
+		"browser":          tk.Browser,
+		"expiresInSeconds": tk.ExpiresInSeconds,
+	})
+}
+
+func (s *Server) handleAdminVNCWS(w http.ResponseWriter, r *http.Request) {
+	if s.deps.VNC == nil {
+		writeError(w, http.StatusNotImplemented, wire.NewError(wire.CodeNotImplemented, "VNC proxy is not configured", false))
+		return
+	}
+	id := r.PathValue("browser")
+	if err := wire.ValidateIdentifier("browser", id); err != nil {
+		writeError(w, http.StatusBadRequest, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
+		return
+	}
+	s.deps.VNC.ServeWS(w, r, id)
+}
+
 func (s *Server) handleAdminListKeys(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Store == nil {
 		writeError(w, http.StatusNotImplemented, wire.NewError(wire.CodeNotImplemented, "store is not configured", false))
