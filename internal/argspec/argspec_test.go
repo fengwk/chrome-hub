@@ -149,3 +149,33 @@ func TestIsDownloadCommand(t *testing.T) {
 		t.Error("unexpected match for click")
 	}
 }
+
+func TestUsesStdinAndExtraPathFlags(t *testing.T) {
+	if !UsesStdin([]string{"eval", "--stdin"}) {
+		t.Error("expected eval --stdin to use stdin")
+	}
+	if !UsesStdin([]string{"--device", "iPhone 15", "script", "-"}) {
+		t.Error("expected --device ... script - to use stdin")
+	}
+	if !UsesStdin([]string{"script", "--timeout", "30000", "--json"}) {
+		t.Error("expected heredoc script without file to use stdin")
+	}
+	if UsesStdin([]string{"script", "job.json"}) {
+		t.Error("script with file should not use stdin")
+	}
+	if UsesStdin([]string{"script", "--contexts"}) {
+		t.Error("script --contexts should not use stdin")
+	}
+	if UsesStdin([]string{"script", "--drop", "repl"}) {
+		t.Error("script --drop should not use stdin")
+	}
+
+	hits := Inspect([]string{"teach", "stop", "--out", "flow.json"})
+	if len(hits) != 1 || hits[0].Direction != DirOutput || hits[0].Value != "flow.json" {
+		t.Fatalf("teach stop --out unexpected hits: %+v", hits)
+	}
+	hits = Inspect([]string{"form", "fill", "--map-file", "vals.json"})
+	if len(hits) != 1 || hits[0].Direction != DirInput || hits[0].Value != "vals.json" {
+		t.Fatalf("form fill --map-file unexpected hits: %+v", hits)
+	}
+}

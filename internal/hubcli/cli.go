@@ -31,6 +31,7 @@ type Options struct {
 	Stderr     io.Writer
 	LookupEnv  func(string) string
 	ConfigPath string
+	WorkDir    string
 	HTTPClient *http.Client
 }
 
@@ -391,7 +392,15 @@ func runRemoteExec(ctx context.Context, opts Options, cfg ResolvedConfig, argv [
 		return emitFailure(opts, asJSON, ExitUsage, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
 	}
 
-	payload, err := json.Marshal(wire.ExecRequest{Argv: argv})
+	plan, prepErr := prepareExecTransfer(ctx, opts.HTTPClient, cfg, browserID, argv, opts.Stdin)
+	if prepErr != nil {
+		return emitFailure(opts, asJSON, ExitFailure, *prepErr)
+	}
+
+	payload, err := json.Marshal(wire.ExecRequest{
+		Argv:  plan.argv,
+		Stdin: plan.stdinB64,
+	})
 	if err != nil {
 		return emitFailure(opts, asJSON, ExitFailure, wire.NewError(wire.CodeInternalError, err.Error(), false))
 	}
@@ -435,6 +444,15 @@ func runRemoteExec(ctx context.Context, opts Options, cfg ResolvedConfig, argv [
 		case wire.ExecEventKeepalive:
 			continue
 		case wire.ExecEventResult:
+			if dlErr := downloadArtifacts(ctx, opts.HTTPClient, cfg, browserID, opts.WorkDir, plan.outputMap, ev.Artifacts); dlErr != nil {
+				if ev.Stdout != "" {
+					_, _ = io.WriteString(opts.Stdout, ev.Stdout)
+				}
+				if ev.Stderr != "" {
+					_, _ = io.WriteString(opts.Stderr, ev.Stderr)
+				}
+				return emitFailure(opts, asJSON, ExitFailure, *dlErr)
+			}
 			if ev.Stdout != "" {
 				_, _ = io.WriteString(opts.Stdout, ev.Stdout)
 			}

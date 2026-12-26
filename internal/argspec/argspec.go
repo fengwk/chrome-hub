@@ -172,6 +172,10 @@ func Inspect(argv []string) []PathArg {
 		switch {
 		case f.name == "--file" && (cmd == "eval" || cmd == "fill" || cmd == "keyboard" || cmd == "script"):
 			paths = append(paths, PathArg{Index: f.index, FlagName: f.name, InlineEq: f.inlineEq, Direction: DirInput, Value: f.val})
+		case f.name == "--map-file" && cmd == "form":
+			paths = append(paths, PathArg{Index: f.index, FlagName: f.name, InlineEq: f.inlineEq, Direction: DirInput, Value: f.val})
+		case f.name == "--out" && cmd == "teach":
+			paths = append(paths, PathArg{Index: f.index, FlagName: f.name, InlineEq: f.inlineEq, Direction: DirOutput, Value: f.val})
 		case f.name == "--curl" && cmd == "cookies":
 			paths = append(paths, PathArg{Index: f.index, FlagName: f.name, InlineEq: f.inlineEq, Direction: DirInput, Value: f.val})
 		case f.name == "--baseline" && cmd == "diff":
@@ -308,6 +312,44 @@ func IsDownloadCommand(argv []string) bool {
 	return false
 }
 
+// UsesStdin reports whether argv reads command input from standard input
+// (via `--stdin`, `script -`, or `script` with no file argument).
+func UsesStdin(argv []string) bool {
+	cmd := ""
+	firstArg := ""
+	scriptNoStdin := false
+	afterDoubleDash := false
+	for i := 0; i < len(argv); i++ {
+		tok := argv[i]
+		if !afterDoubleDash && tok == "--" {
+			afterDoubleDash = true
+			continue
+		}
+		if !afterDoubleDash && tok == "--stdin" {
+			return true
+		}
+		if !afterDoubleDash && strings.HasPrefix(tok, "-") && len(tok) > 1 && !strings.ContainsAny(tok, " \t\n\r") {
+			name, _, hasEq := strings.Cut(tok, "=")
+			if cmd == "script" && (name == "--contexts" || name == "--drop" || name == "--file") {
+				scriptNoStdin = true
+			}
+			if (globalValueFlags[name] || (cmd != "" && takesSubcommandValue(cmd, name))) && !hasEq && i+1 < len(argv) {
+				i++
+			}
+			continue
+		}
+		if cmd == "" {
+			cmd = strings.ToLower(tok)
+		} else if firstArg == "" {
+			firstArg = tok
+		}
+	}
+	if cmd == "script" && !scriptNoStdin {
+		return firstArg == "" || firstArg == "-"
+	}
+	return false
+}
+
 // CommandName returns the lowercased top-level chrome-use command name in argv,
 // skipping global flags before "--".
 func CommandName(argv []string) string {
@@ -375,10 +417,11 @@ func isHTTPURL(s string) bool {
 
 func takesSubcommandValue(cmd, flag string) bool {
 	switch flag {
-	case "--file", "--curl", "--baseline", "--output", "--expect-path",
+	case "--file", "--curl", "--baseline", "--output", "--expect-path", "--out", "--map-file",
 		"--timeout", "--clip", "--threshold", "--depth", "--max-bytes",
 		"--max-chars", "--domain", "--url", "--path", "--sameSite", "--expires",
-		"--arg", "--arg-env", "--from-env", "--wait-until", "--name", "--within":
+		"--arg", "--arg-env", "--from-env", "--wait-until", "--name", "--within",
+		"--keep", "--in", "--drop":
 		return true
 	}
 	_ = cmd
