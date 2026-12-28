@@ -1,0 +1,130 @@
+name: release-cli
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing git tag to build and publish (e.g. v0.1.0-alpha.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-cli:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *)
+              echo "Tag must start with 'v': $TAG" >&2
+              exit 1
+              ;;
+          esac
+          PRERELEASE="false"
+          case "$TAG" in
+            *-*) PRERELEASE="true" ;;
+          esac
+          {
+            echo "tag=$TAG"
+            echo "prerelease=$PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run CLI tests
+        run: go test -race -count=1 ./internal/hubcli/... ./internal/buildinfo/...
+
+      - name: Build multi-platform chrome-hub-cli archives
+        env:
+          VERSION: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          MODULE="github.com/fengwk/chrome-hub"
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          LDFLAGS="-s -w -X ${MODULE}/internal/buildinfo.Version=${VERSION} -X ${MODULE}/internal/buildinfo.Commit=${COMMIT} -X ${MODULE}/internal/buildinfo.BuiltAt=${BUILT}"
+
+          rm -rf dist
+          mkdir -p dist
+
+          targets=(
+            "linux amd64"
+            "linux arm64"
+            "darwin amd64"
+            "darwin arm64"
+            "windows amd64"
+            "windows arm64"
+          )
+
+          for target in "${targets[@]}"; do
+            read -r goos goarch <<< "$target"
+            bin_name="chrome-hub-cli"
+            if [ "$goos" = "windows" ]; then
+              bin_name="chrome-hub-cli.exe"
+            fi
+
+            stage="$(mktemp -d)"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags "$LDFLAGS" \
+              -o "${stage}/${bin_name}" ./cmd/chrome-hub-cli
+
+            if [ "$goos" = "linux" ] && [ "$goarch" = "amd64" ]; then
+              "${stage}/${bin_name}" --version --json
+            fi
+
+            archive="chrome-hub-cli-${goos}-${goarch}.tar.gz"
+            tar -C "$stage" -czf "dist/${archive}" "${bin_name}"
+            rm -rf "$stage"
+          done
+
+          (
+            cd dist
+            rm -f SHA256SUMS ./*.sha256
+            for f in chrome-hub-cli-*.tar.gz; do
+              sha256sum "$f" > "${f}.sha256"
+              cat "${f}.sha256" >> SHA256SUMS
+            done
+            sha256sum -c SHA256SUMS
+          )
+          ls -lh dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            args=(release create "$TAG" dist/* --title "chrome-hub-cli ${TAG}" --generate-notes)
+            if [ "$PRERELEASE" = "true" ]; then
+              args+=(--prerelease)
+            fi
+            gh "${args[@]}"
+          fi
