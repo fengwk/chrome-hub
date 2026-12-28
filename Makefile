@@ -13,7 +13,7 @@ LDFLAGS := -s -w \
 	-X $(MODULE)/internal/buildinfo.Commit=$(COMMIT) \
 	-X $(MODULE)/internal/buildinfo.BuiltAt=$(BUILT)
 
-.PHONY: build test vet staticcheck fmt fmt-check check clean
+.PHONY: build test test-skill vet staticcheck fmt fmt-check check clean
 
 build:
 	@mkdir -p $(BIN_DIR)
@@ -22,6 +22,9 @@ build:
 
 test:
 	go test -race -count=1 ./...
+
+test-skill:
+	bash scripts/test-install-skill.sh
 
 vet:
 	go vet ./...
@@ -45,7 +48,7 @@ fmt-check:
 		exit 1; \
 	fi
 
-check: fmt-check vet staticcheck test build
+check: fmt-check vet staticcheck test test-skill build
 
 clean:
 	rm -rf $(BIN_DIR) coverage.out

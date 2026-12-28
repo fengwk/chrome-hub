@@ -25,7 +25,8 @@ internal/
   webui/                go:embed 内嵌管理端（统一 Light 陶土 / Dark 终端 Token + 自托管 noVNC）
   wire/                 服务端与 CLI 共享的 HTTP / NDJSON / ErrorEnvelope 协议类型
 deploy/                 Dockerfile、docker-compose.yml、artifacts.lock.env、Chrome 企业策略
-scripts/                M0/M1/M2/M3 真实 Docker 端到端验收脚本
+skills/chrome-hub/      官方 Agent Skill：远程浏览器使用指南与命令参考
+scripts/                可选 Skill 安装与测试、M0/M1/M2/M3 Docker 端到端验收
 docs/                   技术方案文档
 ```
 
@@ -36,7 +37,7 @@ docs/                   技术方案文档
 要求 Go 1.27+（零 cgo），推荐安装 `staticcheck@v0.8.2`：
 
 ```bash
-make check      # gofmt 检查 + go vet + staticcheck + go test -race + go build
+make check      # gofmt 检查 + go vet + staticcheck + go test -race + Skill 安装测试 + go build
 make build      # 构建 bin/chrome-hub-server 与 bin/chrome-hub-cli
 ```
 
@@ -66,6 +67,18 @@ export CHROME_HUB_KEY="chk_..."
 ./bin/chrome-hub-cli --browser work --session task1 upload '#file' ./brief.pdf
 ./bin/chrome-hub-cli --browser work --session task1 session stop task1
 ```
+
+### 4. 给 Agent 安装通用 Skill（可选）
+
+直接使用 CLI 或 HTTP API 不需要任何 Skill。官方 [chrome-hub Skill](skills/chrome-hub/SKILL.md) 只包含使用指南和命令参考，不依赖 Node.js。让 Agent 能从 `PATH` 找到已配置的 `chrome-hub-cli`，然后在本仓库根目录执行：
+
+```bash
+bash scripts/install-skill.sh
+```
+
+脚本将 `skills/chrome-hub` 软链到 `~/.agents/skills/chrome-hub` 和 `~/.claude/skills/chrome-hub`。默认保留已有同名项；仓库移动后可用 `--force` 更新软链，不会覆盖普通文件或目录。使用其他 Agent 时，可复制整个 `skills/chrome-hub` 目录到其技能目录。
+
+运行 `make test-skill` 可在临时 HOME 下验证安装，不连接浏览器。
 
 ## 端到端验收脚本
 

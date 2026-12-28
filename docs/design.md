@@ -61,9 +61,10 @@ chrome-hub-server（Go 单二进制 + SQLite，Docker 单机部署）
 
 | 仓库 | 内容 |
 |---|---|
-| `chrome-hub`（本仓库） | `chrome-hub-server`、`chrome-hub-cli`、部署文件、设计文档 |
+| `chrome-hub`（本仓库） | `chrome-hub-server`、`chrome-hub-cli`、部署文件、设计文档和[通用 Agent Skill](../skills/chrome-hub/SKILL.md) |
 | `fengwk/chrome-use`（fork，`dev` 分支） | WS/SSE 捕获功能（§4.11），提 PR 给上游，合入后切回官方 release |
-| `chrome-hub-skills`（新建，结构参照 `html-view-skill`） | `skills/chrome-hub/` 通用用法 skill、各站点业务 skill、`scripts/install.sh` |
+
+通用 Skill 是可选的 CLI 使用指南。站点脚本、业务 Skill 和它们的运行时依赖在平台之外独立维护，只通过公开 CLI 或 HTTP API 调用平台。平台的构建、部署、测试和发版均不依赖这些工作流。
 
 ## 4. 设计点
 
@@ -243,6 +244,7 @@ internal/runtime/         Profile 进程组管理（M1）
 internal/session/         Session 状态、容量、空闲回收、工作目录（M1）
 internal/store/           SQLite（M1）
 deploy/                   Dockerfile、artifacts.lock.env、Chrome 策略（M0）
+skills/chrome-hub/        通用 Agent Skill 和命令参考（纯 Markdown）
 ```
 
 依赖与模块原则：
@@ -285,7 +287,7 @@ deploy/                   Dockerfile、artifacts.lock.env、Chrome 策略（M0�
 | M2 CLI（**已完成**） | `hubcli` 透明文件上传去重、输出改写与 Range 续传下载、`--stdin` / `script -` / heredoc 透传（[scripts/m2-verify.sh](../scripts/m2-verify.sh)） | **5/5 通过**：真实 `bin/chrome-hub-cli` 驱动容器完成 `status` / `browsers` / `open` / 本地 `upload` / `screenshot` / `download` / `eval --stdin` / `script -`（含未映射产物回传） / JS heredoc / `session stop` |
 | M3 交付（**已完成**） | `vnc`（30s 单次消费票据 + Origin 校验 + WebSocket-to-RFB 代理）、`webui`（`go:embed` 统一 Light 陶土 / Dark 终端 Token + 自托管 noVNC）、`deploy/docker-compose.yml`（[scripts/m3-verify.sh](../scripts/m3-verify.sh)） | **4/4 通过**：真实 Chrome 驱动管理页登录、Light/Dark 计算 Token 与零硬编码测试全过、实时 noVNC 连接真实 `x11vnc`（`1280x900` canvas `已连接`）、403 跨源/401 伪造票据拦截与日志零泄露 |
 | 并行 | chrome-use fork 的 WS/SSE PR | 上游 issue 确认接口后提交 |
-| 后续 | chrome-hub-skills，迁移 my-opencli 业务 | 先迁 slack-image、jimeng，再迁 chatgpt（依赖 WS/SSE） |
+| 通用 Skill | 远程浏览器操作指南、独立安装脚本 | `make test-skill` 验证入口和安装行为 |
 
 ## 10. 风险与待定项
 

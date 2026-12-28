@@ -39,5 +39,8 @@ jobs:
       - name: Test with race detector
         run: go test -race -count=1 ./...
 
+      - name: Test skill installation
+        run: make test-skill
+
       - name: Build binaries
         run: make build
