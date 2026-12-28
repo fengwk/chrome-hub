@@ -11,7 +11,10 @@ grep -Fq '(references/playbooks.md)' "$skill/SKILL.md"
 grep -Fq '(references/diagnostics-and-network.md)' "$skill/SKILL.md"
 [[ -s $skill/references/playbooks.md ]]
 [[ -s $skill/references/diagnostics-and-network.md ]]
+[[ -x $skill/scripts/chrome-hub.mjs ]]
+[[ -s $skill/scripts/README.md ]]
 [[ ! -e $skill/references/commands.md ]]
+[[ ! -e $skill/references/setup-cli.md ]]
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/chrome-hub.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
@@ -61,4 +64,5 @@ bash "$installer"
 bash "$installer" --force
 [[ -d $agents && ! -L $agents && ! -e $agents/chrome-hub ]]
 [[ -f $claude && $(<"$claude") == keep ]]
+node --test "$skill/scripts/tests/chrome-hub.test.mjs"
 echo 'Skill installation tests passed.'

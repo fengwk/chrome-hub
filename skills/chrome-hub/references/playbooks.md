@@ -3,7 +3,7 @@
 处理网页采集、多步页面交互、复杂前端控件、批量表单或透明文件上传下载时读取本文件。以下示例均沿用统一命令前缀：
 
 ```bash
-hub=(chrome-hub-cli --browser "${browser:?未选择 Profile}" --session "${session:?未指定 Session}" --json)
+hub=(node "<skill-dir>/scripts/chrome-hub.mjs" --browser "${browser:?未选择 Profile}" --session "${session:?未指定 Session}" --json)
 ```
 
 ## 目录

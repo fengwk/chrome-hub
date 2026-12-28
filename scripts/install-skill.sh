@@ -25,7 +25,15 @@ if [[ ${HOME-} != /* ]]; then
 fi
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 skill=$root/skills/chrome-hub
-for file in SKILL.md references/playbooks.md references/diagnostics-and-network.md; do
+for file in \
+    SKILL.md \
+    references/playbooks.md \
+    references/diagnostics-and-network.md \
+    scripts/chrome-hub.mjs \
+    scripts/README.md \
+    scripts/src/archive.mjs \
+    scripts/src/installer.mjs \
+    scripts/src/runtime.mjs; do
     if [[ ! -f $skill/$file || ! -s $skill/$file ]]; then
         echo "Missing or empty skill file: $skill/$file" >&2
         exit 1

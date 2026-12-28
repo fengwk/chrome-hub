@@ -3,7 +3,8 @@
 做前端问题排查、抓取 HTTP 请求与响应体、监听 WebSocket/SSE 实时流、引导用户通过 VNC 完成登录或人机验证，以及排查常见报错时读取本文件。以下示例均沿用统一命令前缀：
 
 ```bash
-hub=(chrome-hub-cli --browser "${browser:?未选择 Profile}" --session "${session:?未指定 Session}" --json)
+ch=(node "<skill-dir>/scripts/chrome-hub.mjs")
+hub=("${ch[@]}" --browser "${browser:?未选择 Profile}" --session "${session:?未指定 Session}" --json)
 ```
 
 ## 目录
@@ -97,10 +98,10 @@ hub=(chrome-hub-cli --browser "${browser:?未选择 Profile}" --session "${sessi
 
 | 报错或现象 | 原因与处理方式 |
 |---|---|
-| `profile_busy`（HTTP 429） | 该 Profile 活跃 Session 已达 `maxSessions` 上限；执行 `chrome-hub-cli session list --browser <id> --json` 清理已完成但未关闭的自建 Session，稍后重试，或在授权范围内换同一账号的空闲 Profile |
+| `profile_busy`（HTTP 429） | 该 Profile 活跃 Session 已达 `maxSessions` 上限；执行 `"${ch[@]}" session list --browser <id> --json` 清理已完成但未关闭的自建 Session，稍后重试，或在授权范围内换同一账号的空闲 Profile |
 | `action_outcome_unknown` / 超时 / 流中断 | 服务端命令可能仍在执行或已完成；**先只读回查页面或业务记录**，确认未生效再决定是否重试，绝不盲目重发写操作 |
-| `hub_unreachable` | 无法连接服务端或本地配置缺失；运行 `chrome-hub-cli status --json` 核查服务地址、连通性与 API Key 配置 |
-| `unauthorized` / `forbidden` | API Key 无效或未授权访问目标 Profile；运行 `chrome-hub-cli browsers --json` 核对当前 Key 可见 Profile 列表 |
+| `hub_unreachable` | 无法连接服务端或本地配置缺失；运行 `"${ch[@]}" status --json` 核查服务地址、连通性与 API Key 配置 |
+| `unauthorized` / `forbidden` | API Key 无效或未授权访问目标 Profile；运行 `"${ch[@]}" browsers --json` 核对当前 Key 可见 Profile 列表 |
 | `command_not_allowed` / `flag_not_allowed` / `path_not_allowed` | 触发服务端安全守卫（如传入 `--cdp`、`file://`、`tab adopt`、`close --all` 或越出工作目录的路径）；移除越权参数并改用相对本机工作目录的文件路径 |
 | `element_occluded` | 目标元素被遮挡且未派发点击；先关闭弹窗或滚动到可见区域，不要原地重复点击 |
 | `stale_ref` / 元素未找到 | 页面跳转或重渲染使旧 `@eN` 失效；重新执行 `snapshot -i` 获取新引用 |
