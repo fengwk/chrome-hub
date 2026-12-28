@@ -13,6 +13,7 @@ description: 通过 chrome-hub-cli 操控远程已登录的 Chrome Profile，完
 |---|---|---|
 | **网页采集 / 页面交互 / 多步批量流程** | 先查 Profile 并分配独立 `--session`；纯读优先 `read`、`extract`、单次 `eval` 或同源只读 `fetch`；交互用 `snapshot -i` 配合 `--observe`；连续页面步骤用 `batch --bail` 或 `script -` 减少远程往返；文件上传下载单独执行 | [references/playbooks.md](references/playbooks.md) |
 | **前端排障 / HTTP 与 WS·SSE 抓包 / VNC 人工介入** | 用 `network requests` 查接口摘要、按 `requestId` 调 `network request <id>` 取响应体；流式接口用 `network ws`/`sse` 捕获；遇到登录墙、扫码或人机验证时引导用户通过 Web 管理台 VNC 完成后继续 | [references/diagnostics-and-network.md](references/diagnostics-and-network.md) |
+| **高阶专项（Canvas / React / 接口 Mock / `teach` 录制 / 控件陷阱）** | 用 `"${hub[@]}" skills list` 与 `skills get <专题>` 按需读取容器内 `chrome-use` 内置专题；执行时仍统一使用 `chrome-hub-cli` 前缀并遵守本文远程安全边界，不照搬其中的本机 `daemon` / `tab adopt` 等用法 | 无需额外文档 |
 
 核心节奏：**先查 Profile 负载再建独立 Session，能直读或合批就不逐轮往返，等待用确定条件不盲睡，写操作后必回读确认，任务结束释放自建 Session。**
 
@@ -49,6 +50,7 @@ hub=(chrome-hub-cli --browser "${browser:?未选择 Profile}" --session "${sessi
 - **交互与合批**：`"${hub[@]}" click|dblclick|hover|focus|fill|type|check|uncheck|select|press <目标> [--observe]`、`pick <目标> --option '<文案>'`、`keyboard inserttext --stdin`、`form fill --stdin`、`batch --bail '<cmd1>' '<cmd2>'`、`script -`（stdin 传入 JSON 步骤或 JS 脚本）。
 - **透明文件传输**：`"${hub[@]}" upload <selector> <本地文件...>`、`screenshot <本地路径>`、`pdf <本地路径>`、`download <selector> <本地路径> --timeout <ms>`、`wait --download <本地路径> --timeout <ms>`（相对路径按本机当前工作目录解析）。
 - **网络与流捕获**：`"${hub[@]}" network requests --clear|--filter '<模式>'`、`network request <requestId>`、`network ws|sse start|read|stop`。
+- **断言、对比与内置专题**：`"${hub[@]}" expect <条件>`、`diff snapshot|screenshot|url`、`skills list`、`skills get <专题>`（如 `core/interacting`、`canvas`、`network`）。
 
 完整选项与帮助信息用 `chrome-hub-cli <子命令> --help` 查询。
 

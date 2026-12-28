@@ -65,7 +65,7 @@ JSON
 
 ### 单步动作配合 `--observe`
 
-对 `click`、`fill`、`select`、`pick`、`press`、`hover`、`check` 附加 `--observe`，单次调用即可返回动作后的页面变化（`observed.status`、`observed.changes`、`observed.text`），不必每次点击后再补一轮 `snapshot -i`。
+对 `click`、`fill`、`select`、`pick`、`press`、`hover`、`check` 附加 `--observe`，单次调用即可返回动作后的页面变化（`observed.status`、`observed.changes`、`observed.text`），不必每次点击后再补一轮 `snapshot -i`。注意 `observed.status == "complete"` 仅表示本次采集完成，不代表业务任务已完成，需结合页面关键文本或回执确认；不要重复 `open` 当前已打开的同一 URL，遇到 `navigation_incomplete` 时先调 `get url` 核对落点。需要快速断言或对比变更时，可用 `expect <条件>`、`diff snapshot` 或 `diff screenshot --baseline <基线图>`。
 
 ### 连续纯页面步骤：`batch --bail`
 
