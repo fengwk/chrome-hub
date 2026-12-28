@@ -46,7 +46,8 @@ COPY deploy/chrome-policy.json /etc/opt/chrome/policies/managed/chrome-policy.js
 
 RUN useradd -m -s /bin/bash -u 10001 chromehub \
     && mkdir -p /data /run/chrome-hub \
-    && chown -R chromehub:chromehub /data /run/chrome-hub
+    && chown -R chromehub:chromehub /data /run/chrome-hub \
+    && chmod 1777 /run/chrome-hub
 
 USER chromehub
 WORKDIR /data
