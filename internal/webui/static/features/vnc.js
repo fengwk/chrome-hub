@@ -1,144 +1,326 @@
 import RFBModule from "../vendor/novnc-rfb.js";
 import { api } from "../api/client.js";
+import { createIcon, createSpinner } from "../components/icons.js";
 import { openModal } from "../components/modal.js";
 import { showToast } from "../components/toast.js";
 
 const RFB = RFBModule && RFBModule.default ? RFBModule.default : RFBModule;
 
-export function openVNCViewer(profile) {
+function setBtnContent(btn, iconOrSpinner, label) {
+  btn.replaceChildren();
+  if (iconOrSpinner) btn.appendChild(iconOrSpinner);
+  if (label) btn.appendChild(document.createTextNode(label));
+}
+
+export function openVNCViewer(profile, { onRefresh } = {}) {
   let rfb = null;
   let closed = false;
+  let restarting = false;
+  let connecting = false;
 
   const disconnect = () => {
     if (rfb) {
+      const prev = rfb;
+      rfb = null;
       try {
-        rfb.disconnect();
+        prev.disconnect();
       } catch {
         // Ignore disconnect race.
       }
-      rfb = null;
     }
   };
 
   openModal({
-    title: `VNC 远程登录 · ${profile.name} (${profile.id})`,
     wide: true,
+    customHeader: true,
+    closeOnEsc: false,
     onClose: () => {
       closed = true;
       disconnect();
     },
-    renderBody: (container) => {
-      const toolbar = document.createElement("div");
-      toolbar.className = "vnc-toolbar";
+    renderBody: (container, { close }) => {
+      const shell = document.createElement("div");
+      shell.className = "vnc-shell";
+
+      // Single sleek topbar combining title, live status, restart, reconnect, clipboard, fullscreen, close.
+      const topbar = document.createElement("div");
+      topbar.className = "vnc-topbar";
 
       const left = document.createElement("div");
-      left.className = "vnc-toolbar-group";
+      left.className = "vnc-topbar-left";
+
+      const titleGroup = document.createElement("div");
+      titleGroup.className = "vnc-title-group";
+      const titleEl = document.createElement("h3");
+      titleEl.className = "vnc-title";
+      titleEl.textContent = profile.name || profile.id;
+      titleGroup.appendChild(titleEl);
+
+      if (profile.name && profile.name !== profile.id) {
+        const idPill = document.createElement("span");
+        idPill.className = "vnc-id-pill";
+        idPill.textContent = profile.id;
+        titleGroup.appendChild(idPill);
+      }
 
       const statusBadge = document.createElement("span");
       statusBadge.className = "badge badge-warn";
-      statusBadge.textContent = "连接中...";
+      const statusDot = document.createElement("span");
+      statusDot.className = "badge-dot";
+      const statusText = document.createTextNode("连接中...");
+      statusBadge.append(statusDot, statusText);
+
+      left.append(titleGroup, statusBadge);
+
+      const right = document.createElement("div");
+      right.className = "vnc-topbar-right";
+
+      const restartBtn = document.createElement("button");
+      restartBtn.type = "button";
+      restartBtn.className = "btn btn-sm";
+      restartBtn.title = "重启此 Profile 的 Chrome 实例并自动重连";
+      setBtnContent(restartBtn, createIcon("refresh", "icon icon-sm"), "重启浏览器");
 
       const reconnectBtn = document.createElement("button");
       reconnectBtn.type = "button";
       reconnectBtn.className = "btn btn-sm";
-      reconnectBtn.textContent = "重新连接";
+      reconnectBtn.title = "仅重新建立 VNC 画面连接";
+      setBtnContent(reconnectBtn, createIcon("plug", "icon icon-sm"), "重连");
 
-      const scaleBtn = document.createElement("button");
-      scaleBtn.type = "button";
-      scaleBtn.className = "btn btn-sm";
-      scaleBtn.textContent = "自适应缩放: 开";
-      let scaleViewport = true;
-
-      left.append(statusBadge, reconnectBtn, scaleBtn);
-
-      const right = document.createElement("div");
-      right.className = "vnc-toolbar-group";
+      const clipGroup = document.createElement("div");
+      clipGroup.className = "vnc-clip-group";
 
       const clipInput = document.createElement("input");
       clipInput.type = "text";
       clipInput.className = "vnc-clip-input mono";
-      clipInput.placeholder = "粘贴文本发送到远端剪贴板";
+      clipInput.placeholder = "发送文本到远端剪贴板";
 
-      const clipBtn = document.createElement("button");
-      clipBtn.type = "button";
-      clipBtn.className = "btn btn-sm";
-      clipBtn.textContent = "发送到剪贴板";
-      clipBtn.addEventListener("click", () => {
+      const clipSendBtn = document.createElement("button");
+      clipSendBtn.type = "button";
+      clipSendBtn.className = "vnc-clip-send";
+      setBtnContent(clipSendBtn, createIcon("send", "icon icon-sm"), "发送");
+
+      const sendClipboard = () => {
         if (!rfb || !clipInput.value) return;
         rfb.clipboardPasteFrom(clipInput.value);
-        showToast("已写入远端 Chrome 剪贴板（在页面中 Ctrl+V 粘贴）", "ok");
+        showToast("已写入远端剪贴板（在远端页面按 Ctrl+V 粘贴）", "ok");
+      };
+
+      clipSendBtn.addEventListener("click", sendClipboard);
+      clipInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          sendClipboard();
+        }
       });
+      clipGroup.append(clipInput, clipSendBtn);
 
       const fsBtn = document.createElement("button");
       fsBtn.type = "button";
-      fsBtn.className = "btn btn-sm";
-      fsBtn.textContent = "全屏";
+      fsBtn.className = "btn btn-ghost btn-icon";
+      fsBtn.title = "全屏";
+      fsBtn.setAttribute("aria-label", "全屏");
+      fsBtn.appendChild(createIcon("maximize", "icon"));
 
-      right.append(clipInput, clipBtn, fsBtn);
-      toolbar.append(left, right);
+      const divider = document.createElement("span");
+      divider.className = "vnc-divider";
+      divider.setAttribute("aria-hidden", "true");
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "btn btn-ghost btn-icon";
+      closeBtn.title = "关闭 VNC";
+      closeBtn.setAttribute("aria-label", "关闭 VNC");
+      closeBtn.appendChild(createIcon("x", "icon"));
+      closeBtn.addEventListener("click", () => {
+        if (document.fullscreenElement === shell && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
+        close();
+      });
+
+      right.append(restartBtn, reconnectBtn, clipGroup, fsBtn, divider, closeBtn);
+      topbar.append(left, right);
+
+      const stageWrap = document.createElement("div");
+      stageWrap.className = "vnc-stage-wrap";
 
       const stage = document.createElement("div");
       stage.className = "vnc-stage";
 
-      fsBtn.addEventListener("click", () => {
-        if (stage.requestFullscreen) {
-          stage.requestFullscreen().catch(() => {});
-        }
-      });
+      const overlay = document.createElement("div");
+      overlay.className = "vnc-overlay hidden";
 
-      scaleBtn.addEventListener("click", () => {
-        scaleViewport = !scaleViewport;
-        scaleBtn.textContent = `自适应缩放: ${scaleViewport ? "开" : "关"}`;
-        if (rfb) {
-          rfb.scaleViewport = scaleViewport;
-        }
-      });
+      stageWrap.append(stage, overlay);
+      shell.append(topbar, stageWrap);
+      container.appendChild(shell);
 
       const setStatus = (text, kind) => {
-        statusBadge.textContent = text;
         statusBadge.className = `badge badge-${kind}`;
+        statusText.nodeValue = text;
       };
 
-      const connect = async () => {
+      const showOverlay = (title, sub = "", { loading = true, retryAction = false } = {}) => {
+        overlay.replaceChildren();
+        if (loading) {
+          overlay.appendChild(createSpinner(true));
+        }
+        const t = document.createElement("div");
+        t.textContent = title;
+        overlay.appendChild(t);
+        if (sub) {
+          const s = document.createElement("div");
+          s.className = "vnc-overlay-sub";
+          s.textContent = sub;
+          overlay.appendChild(s);
+        }
+        if (retryAction) {
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.className = "btn btn-primary btn-sm";
+          setBtnContent(retry, createIcon("plug", "icon icon-sm"), "重新连接");
+          retry.addEventListener("click", () => connect());
+          overlay.appendChild(retry);
+        }
+        overlay.classList.remove("hidden");
+      };
+
+      const hideOverlay = () => {
+        overlay.classList.add("hidden");
+      };
+
+      const syncControls = () => {
+        const busy = restarting || connecting;
+        restartBtn.disabled = busy;
+        reconnectBtn.disabled = busy;
+        clipSendBtn.disabled = restarting || !rfb;
+      };
+
+      fsBtn.addEventListener("click", () => {
+        if (document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        } else if (shell.requestFullscreen) {
+          shell.requestFullscreen().catch(() => {});
+        }
+      });
+
+      const connect = async ({ retryOnce = false } = {}) => {
+        if (closed || restarting) return;
+        connecting = true;
         disconnect();
         stage.innerHTML = "";
-        setStatus("获取一次性票据...", "warn");
+        setBtnContent(reconnectBtn, createSpinner(), "连接中...");
+        setStatus("连接中...", "warn");
+        showOverlay("正在建立 VNC 连接...", "获取一次性票据并握手");
+        syncControls();
 
         try {
           const resp = await api.issueVNCTicket(profile.id);
-          if (closed) return;
+          if (closed || restarting) return;
 
           const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
           const wsURL = `${scheme}//${window.location.host}/v1/admin/browsers/${encodeURIComponent(profile.id)}/vnc?ticket=${encodeURIComponent(resp.ticket)}`;
 
-          setStatus("建立 RFB 会话...", "warn");
-          rfb = new RFB(stage, wsURL, { wsProtocols: ["binary"] });
-          rfb.scaleViewport = scaleViewport;
-          rfb.resizeSession = false;
-          rfb.focusOnClick = true;
+          const client = new RFB(stage, wsURL, { wsProtocols: ["binary"] });
+          rfb = client;
+          client.scaleViewport = true;
+          client.resizeSession = false;
+          client.focusOnClick = true;
+          client.background = "transparent";
 
-          rfb.addEventListener("connect", () => {
+          client.addEventListener("connect", () => {
+            if (closed || rfb !== client) return;
+            connecting = false;
+            setBtnContent(reconnectBtn, createIcon("plug", "icon icon-sm"), "重连");
             setStatus("已连接", "ok");
+            hideOverlay();
+            syncControls();
           });
-          rfb.addEventListener("disconnect", (ev) => {
-            if (closed) return;
-            const clean = ev && ev.detail && ev.detail.clean;
-            setStatus(clean ? "已断开" : "连接中断", clean ? "muted" : "danger");
+
+          client.addEventListener("disconnect", (ev) => {
+            if (closed || rfb !== client) return;
+            rfb = null;
+            connecting = false;
+            setBtnContent(reconnectBtn, createIcon("plug", "icon icon-sm"), "重连");
+            const clean = Boolean(ev && ev.detail && ev.detail.clean);
+            if (!restarting) {
+              setStatus(clean ? "已断开" : "连接中断", clean ? "muted" : "danger");
+              showOverlay(
+                clean ? "VNC 会话已断开" : "VNC 连接中断",
+                "可点击重连或重启浏览器恢复画面",
+                { loading: false, retryAction: true },
+              );
+            }
+            syncControls();
           });
-          rfb.addEventListener("clipboard", (ev) => {
+
+          client.addEventListener("clipboard", (ev) => {
+            if (rfb !== client) return;
             if (ev && ev.detail && typeof ev.detail.text === "string") {
               clipInput.value = ev.detail.text;
             }
           });
         } catch (err) {
-          if (closed) return;
+          if (closed || restarting) return;
+          if (retryOnce) {
+            await new Promise((r) => window.setTimeout(r, 900));
+            if (!closed && !restarting) {
+              connecting = false;
+              await connect({ retryOnce: false });
+              return;
+            }
+          }
+          connecting = false;
+          setBtnContent(reconnectBtn, createIcon("plug", "icon icon-sm"), "重连");
           setStatus("连接失败", "danger");
+          showOverlay("VNC 连接失败", err.message || "请检查浏览器实例状态", {
+            loading: false,
+            retryAction: true,
+          });
           showToast(`VNC 启动失败: ${err.message}`, "error");
+          syncControls();
         }
       };
 
-      reconnectBtn.addEventListener("click", connect);
-      container.append(toolbar, stage);
+      const restartBrowser = async () => {
+        if (closed || restarting) return;
+        restarting = true;
+        connecting = false;
+        disconnect();
+        stage.innerHTML = "";
+        setBtnContent(restartBtn, createSpinner(), "重启中...");
+        setBtnContent(reconnectBtn, createIcon("plug", "icon icon-sm"), "重连");
+        setStatus("重启中...", "warn");
+        showOverlay("正在重启 Chrome 实例...", "完成后将自动重新连接 VNC");
+        syncControls();
+
+        try {
+          await api.restartBrowser(profile.id);
+          if (onRefresh) {
+            onRefresh({ silent: true }).catch(() => {});
+          }
+          if (closed) return;
+          showToast(`已重启 ${profile.id}，正在重连 VNC`, "ok");
+          restarting = false;
+          setBtnContent(restartBtn, createIcon("refresh", "icon icon-sm"), "重启浏览器");
+          syncControls();
+          await connect({ retryOnce: true });
+        } catch (err) {
+          if (closed) return;
+          restarting = false;
+          setBtnContent(restartBtn, createIcon("refresh", "icon icon-sm"), "重启浏览器");
+          setStatus("重启失败", "danger");
+          showOverlay("重启浏览器失败", err.message || "请稍后重试", {
+            loading: false,
+            retryAction: true,
+          });
+          showToast(`重启失败: ${err.message}`, "error");
+          syncControls();
+        }
+      };
+
+      reconnectBtn.addEventListener("click", () => connect());
+      restartBtn.addEventListener("click", restartBrowser);
       connect();
     },
   });

@@ -1,90 +1,120 @@
-/* Unified theme tokens for chrome-hub Web Admin UI.
- * Light = claude (warm terracotta), Dark = terminal (green-on-black).
+/* Unified dark-only design tokens for chrome-hub Web Admin UI.
+ * Inspired by opencli-hub & kk-studio (deep ink-forest dark palette, soft mint accent, refined hairline borders).
  * This file is the SOLE source of colors, radii, typography, and shadows.
- * Components and stylesheets MUST consume only these semantic CSS variables.
+ * All other stylesheets and scripts MUST consume only these semantic CSS variables.
  */
 
-:root,
-[data-theme="light"] {
-  color-scheme: light;
-
-  --bg: #faf9f5;
-  --surface: #f5f4ed;
-  --surface-2: #efede6;
-  --line: #e8e6dc;
-  --line-2: #dad9d4;
-
-  --fg-1: #141413;
-  --fg-2: #3d3d3a;
-  --fg-3: #5f5e58;
-  --fg-4: #6b6961;
-
-  --accent: #a84624;
-  --accent-2: #bb5a35;
-  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
-  --on-accent: #faf9f5;
-
-  --ok: #576b3c;
-  --ok-soft: color-mix(in srgb, var(--ok) 12%, transparent);
-  --warn: #815b26;
-  --warn-soft: color-mix(in srgb, var(--warn) 12%, transparent);
-  --danger: #96382f;
-  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
-  --info: #3b6692;
-  --info-soft: color-mix(in srgb, var(--info) 12%, transparent);
-
-  --backdrop: color-mix(in srgb, var(--fg-1) 42%, transparent);
-  --vnc-bg: #141413;
-
-  --radius: 10px;
-  --radius-sm: 6px;
-
-  --font-display: "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
-  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
-
-  --shadow-sm: 0 1px 2px color-mix(in srgb, var(--fg-1) 6%, transparent);
-  --shadow-lg: 0 16px 40px color-mix(in srgb, var(--fg-1) 16%, transparent);
-}
-
-[data-theme="dark"] {
+:root {
   color-scheme: dark;
 
-  --bg: #0a0e0b;
-  --surface: #0e1410;
-  --surface-2: #142018;
-  --line: #1c2b21;
-  --line-2: #2a4233;
+  /* 1. Palette (raw color literals allowed ONLY here) */
+  --palette-black: #000000;
+  --palette-white: #ffffff;
+  --palette-ink-980: #080b09;
+  --palette-ink-950: #0c100d;
+  --palette-ink-900: #101512;
+  --palette-ink-850: #151c18;
+  --palette-ink-800: #1a221d;
+  --palette-ink-750: #202924;
+  --palette-ink-700: #27332c;
+  --palette-ink-600: #3a4940;
+  --palette-ink-500: #55665c;
+  --palette-ink-400: #6f7e75;
+  --palette-ink-300: #96a49b;
+  --palette-ink-200: #c5d0c8;
+  --palette-ink-50: #eef4ef;
 
-  --fg-1: #e2f5e7;
-  --fg-2: #bdd7c4;
-  --fg-3: #93b39d;
-  --fg-4: #7c9c86;
+  --palette-glow: #1b2c22;
+  --palette-moss-700: #355443;
+  --palette-moss-300: #7da38c;
+  --palette-mint-400: #7ce8a0;
+  --palette-mint-300: #96f0b4;
+  --palette-mint-950: #0b1c11;
 
-  --accent: #5af78e;
-  --accent-2: #6de18b;
-  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
-  --on-accent: #0a0e0b;
+  --palette-amber-400: #eeb768;
+  --palette-red-400: #ef8585;
+  --palette-red-500: #dc6868;
+  --palette-blue-400: #79c4f2;
 
-  --ok: #0bdac9;
-  --ok-soft: color-mix(in srgb, var(--ok) 14%, transparent);
-  --warn: #e7b643;
-  --warn-soft: color-mix(in srgb, var(--warn) 14%, transparent);
-  --danger: #ff8a82;
-  --danger-soft: color-mix(in srgb, var(--danger) 14%, transparent);
-  --info: #80c5ff;
-  --info-soft: color-mix(in srgb, var(--info) 14%, transparent);
+  /* 2. Semantic Surfaces & Washes */
+  --bg: var(--palette-ink-950);
+  --bg-glow: var(--palette-glow);
+  --stage-bg: var(--palette-ink-980);
+  --surface: var(--palette-ink-850);
+  --surface-hover: var(--palette-ink-800);
+  --surface-2: var(--palette-ink-900);
+  --surface-raised: var(--palette-ink-750);
+  --surface-glass: color-mix(in srgb, var(--palette-ink-950) 84%, transparent);
+  --surface-card: color-mix(in srgb, var(--palette-ink-850) 92%, transparent);
 
-  --backdrop: color-mix(in srgb, var(--bg) 78%, transparent);
-  --vnc-bg: #050806;
+  --wash-1: color-mix(in srgb, var(--palette-white) 2.5%, transparent);
+  --wash-2: color-mix(in srgb, var(--palette-white) 5%, transparent);
+  --control: color-mix(in srgb, var(--palette-white) 6%, transparent);
+  --control-hover: color-mix(in srgb, var(--palette-white) 11%, transparent);
+  --scrim: color-mix(in srgb, var(--palette-black) 74%, transparent);
+  --stage-scrim: color-mix(in srgb, var(--palette-ink-980) 78%, transparent);
 
-  --radius: 0px;
-  --radius-sm: 0px;
+  /* Borders */
+  --line: var(--palette-ink-700);
+  --line-2: var(--palette-ink-600);
+  --line-accent: var(--palette-moss-700);
+  --focus: var(--palette-moss-300);
 
-  --font-display: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
-  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+  /* Foregrounds */
+  --fg-1: var(--palette-ink-50);
+  --fg-2: var(--palette-ink-200);
+  --fg-3: var(--palette-ink-300);
+  --fg-4: var(--palette-ink-400);
+  --on-accent: var(--palette-mint-950);
 
-  --shadow-sm: none;
-  --shadow-lg: 0 0 0 1px var(--line-2);
+  /* Accent */
+  --accent: var(--palette-mint-400);
+  --accent-2: var(--palette-mint-300);
+  --accent-soft: color-mix(in srgb, var(--palette-mint-400) 13%, transparent);
+  --accent-soft-hover: color-mix(in srgb, var(--palette-mint-400) 22%, transparent);
+  --accent-border: color-mix(in srgb, var(--palette-mint-400) 34%, transparent);
+  --accent-glow: color-mix(in srgb, var(--palette-mint-400) 28%, transparent);
+
+  /* Status */
+  --ok: var(--palette-mint-400);
+  --ok-soft: color-mix(in srgb, var(--palette-mint-400) 13%, transparent);
+  --ok-border: color-mix(in srgb, var(--palette-mint-400) 32%, transparent);
+
+  --warn: var(--palette-amber-400);
+  --warn-soft: color-mix(in srgb, var(--palette-amber-400) 14%, transparent);
+  --warn-border: color-mix(in srgb, var(--palette-amber-400) 36%, transparent);
+
+  --danger: var(--palette-red-400);
+  --danger-strong: var(--palette-red-500);
+  --danger-soft: color-mix(in srgb, var(--palette-red-400) 14%, transparent);
+  --danger-border: color-mix(in srgb, var(--palette-red-400) 36%, transparent);
+
+  --info: var(--palette-blue-400);
+  --info-soft: color-mix(in srgb, var(--palette-blue-400) 14%, transparent);
+  --info-border: color-mix(in srgb, var(--palette-blue-400) 34%, transparent);
+
+  /* Select dropdown arrow (kept in tokens.css so base.css has zero color literals) */
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2396a49b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+
+  /* 3. Radii, Shadows, Motion, Typography */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius: 12px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --shadow-sm: 0 2px 10px color-mix(in srgb, var(--palette-black) 26%, transparent);
+  --shadow-md: 0 12px 32px color-mix(in srgb, var(--palette-black) 42%, transparent);
+  --shadow-lg: 0 24px 72px color-mix(in srgb, var(--palette-black) 62%, transparent);
+  --shadow-inset: inset 0 1px 0 var(--wash-2);
+  --shadow-toast: 0 14px 40px color-mix(in srgb, var(--palette-black) 58%, transparent);
+
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --duration-fast: 130ms;
+  --duration-base: 200ms;
+
+  --font-display: Inter, "SF Pro Display", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", system-ui, sans-serif;
+  --font-sans: Inter, "SF Pro Text", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
 }

@@ -21,17 +21,20 @@ func TestServesEmbeddedAssetsAndEnforcesSingleTokenSource(t *testing.T) {
 		t.Fatalf("GET / failed: code=%d", rec.Code)
 	}
 
-	// Tokens CSS contains both Light (terracotta) and Dark (terminal) themes
+	// Tokens CSS defines the unified dark-only design tokens
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/styles/tokens.css", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /styles/tokens.css failed: code=%d", rec.Code)
 	}
 	tokensBody := rec.Body.String()
-	for _, want := range []string{"#faf9f5", "#a84624", "#0a0e0b", "#5af78e", `[data-theme="dark"]`, `--radius: 10px`, `--radius: 0px`} {
+	for _, want := range []string{"color-scheme: dark", "#0c100d", "#7ce8a0", "--radius: 12px"} {
 		if !strings.Contains(tokensBody, want) {
 			t.Errorf("tokens.css missing expected token %q", want)
 		}
+	}
+	if strings.Contains(tokensBody, "data-theme") {
+		t.Errorf("tokens.css should be dark-only without data-theme switching")
 	}
 
 	// Bundled noVNC ESM is embedded and served cleanly
@@ -41,12 +44,19 @@ func TestServesEmbeddedAssetsAndEnforcesSingleTokenSource(t *testing.T) {
 		t.Fatalf("GET /vendor/novnc-rfb.js failed: code=%d len=%d", rec.Code, rec.Body.Len())
 	}
 
-	// Programmatic design-token enforcement: NO hardcoded colors outside tokens.css and vendor/
+	// Brand SVG favicon is served cleanly
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/favicon.svg", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<svg") {
+		t.Fatalf("GET /favicon.svg failed: code=%d", rec.Code)
+	}
+
+	// Programmatic design-token enforcement: NO hardcoded colors outside tokens.css, favicon.svg, and vendor/
 	err := fs.WalkDir(staticFS, "static", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		if strings.HasSuffix(p, "styles/tokens.css") || strings.Contains(p, "/vendor/") {
+		if strings.HasSuffix(p, "styles/tokens.css") || strings.HasSuffix(p, "favicon.svg") || strings.Contains(p, "/vendor/") {
 			return nil
 		}
 		data, readErr := staticFS.ReadFile(p)
@@ -57,7 +67,7 @@ func TestServesEmbeddedAssetsAndEnforcesSingleTokenSource(t *testing.T) {
 			t.Errorf("file %s contains hardcoded color %q (must use CSS tokens from tokens.css)", p, match)
 		}
 		if strings.HasSuffix(p, ".css") && strings.Contains(string(data), "data-theme") {
-			t.Errorf("file %s contains theme-conditional CSS rule (themes must live exclusively in tokens.css)", p)
+			t.Errorf("file %s contains theme-conditional CSS rule (dark-only tokens live in tokens.css)", p)
 		}
 		return nil
 	})

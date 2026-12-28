@@ -160,7 +160,7 @@ func Run(ctx context.Context, rawArgs []string, opts Options) int {
 	case "status":
 		return runStatus(ctx, opts, cfg, parsed.JSON)
 	case "browsers", "list":
-		return runBrowsers(ctx, opts, cfg, parsed.JSON)
+		return runBrowsers(ctx, opts, cfg, cmdArgs, parsed.JSON)
 	case "session":
 		return runSession(ctx, opts, cfg, cmdArgs, parsed.JSON)
 	default:
@@ -243,12 +243,17 @@ func runStatus(ctx context.Context, opts Options, cfg ResolvedConfig, asJSON boo
 	return ExitOK
 }
 
-func runBrowsers(ctx context.Context, opts Options, cfg ResolvedConfig, asJSON bool) int {
+func runBrowsers(ctx context.Context, opts Options, cfg ResolvedConfig, args []string, asJSON bool) int {
 	if code := requireConnection(opts, cfg, asJSON); code != ExitOK {
 		return code
 	}
 
-	browsers, status, rawBody, err := fetchBrowsers(ctx, opts.HTTPClient, cfg)
+	tags, filterID, err := parseBrowsersArgs(args)
+	if err != nil {
+		return emitFailure(opts, asJSON, ExitUsage, wire.NewError(wire.CodeInvalidRequest, err.Error(), false))
+	}
+
+	browsers, status, rawBody, err := fetchBrowsers(ctx, opts.HTTPClient, cfg, tags)
 	if err != nil {
 		return emitFailure(opts, asJSON, ExitFailure, wire.NewError(wire.CodeHubUnreachable, err.Error(), true))
 	}
@@ -256,26 +261,107 @@ func runBrowsers(ctx context.Context, opts Options, cfg ResolvedConfig, asJSON b
 		return emitServerFailure(opts, asJSON, status, rawBody)
 	}
 
+	filtered := filterBrowsersLocal(browsers, tags, filterID)
 	if asJSON {
-		_, _ = opts.Stdout.Write(bytes.TrimSpace(rawBody))
-		_, _ = fmt.Fprintln(opts.Stdout)
+		if len(tags) == 0 && filterID == "" {
+			_, _ = opts.Stdout.Write(bytes.TrimSpace(rawBody))
+			_, _ = fmt.Fprintln(opts.Stdout)
+			return ExitOK
+		}
+		_ = json.NewEncoder(opts.Stdout).Encode(wire.BrowsersResponse{
+			Success:  true,
+			Browsers: filtered,
+		})
 		return ExitOK
 	}
 
-	if len(browsers) == 0 {
+	if len(filtered) == 0 {
 		_, _ = fmt.Fprintln(opts.Stdout, "No authorized browser profiles available.")
 		return ExitOK
 	}
 
 	tw := tabwriter.NewWriter(opts.Stdout, 0, 2, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "ID\tSTATUS\tLOAD\tTAGS\tDESCRIPTION")
-	for _, b := range browsers {
+	for _, b := range filtered {
 		load := fmt.Sprintf("%d/%d sess (%d tabs, %dMB)", b.Load.Sessions, b.Load.MaxSessions, b.Load.Tabs, b.Load.MemoryMB)
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
 			b.ID, b.Status, load, strings.Join(b.Tags, ","), b.Description)
 	}
 	_ = tw.Flush()
 	return ExitOK
+}
+
+func parseBrowsersArgs(args []string) ([]string, string, error) {
+	var tags []string
+	var filterID string
+	seen := make(map[string]struct{})
+	addTags := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			t := strings.TrimSpace(part)
+			if t == "" {
+				continue
+			}
+			if _, ok := seen[t]; !ok {
+				seen[t] = struct{}{}
+				tags = append(tags, t)
+			}
+		}
+	}
+
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		switch {
+		case tok == "--json":
+			continue
+		case tok == "--tag":
+			if i+1 >= len(args) {
+				return nil, "", usageError{msg: "--tag requires a tag value"}
+			}
+			i++
+			addTags(args[i])
+		case strings.HasPrefix(tok, "--tag="):
+			val := strings.TrimPrefix(tok, "--tag=")
+			if strings.TrimSpace(val) == "" {
+				return nil, "", usageError{msg: "--tag requires a non-empty tag value"}
+			}
+			addTags(val)
+		case strings.HasPrefix(tok, "-"):
+			return nil, "", usageError{msg: fmt.Sprintf("unknown flag %q for browsers", tok)}
+		default:
+			if filterID != "" {
+				return nil, "", usageError{msg: "usage: chrome-hub-cli browsers [profile-id] [--tag <tag>] [--json]"}
+			}
+			filterID = tok
+		}
+	}
+	return tags, filterID, nil
+}
+
+func filterBrowsersLocal(browsers []wire.BrowserView, requiredTags []string, filterID string) []wire.BrowserView {
+	out := make([]wire.BrowserView, 0, len(browsers))
+	for _, b := range browsers {
+		if filterID != "" && b.ID != filterID {
+			continue
+		}
+		if len(requiredTags) > 0 {
+			set := make(map[string]struct{}, len(b.Tags))
+			for _, t := range b.Tags {
+				set[t] = struct{}{}
+			}
+			matched := true
+			for _, want := range requiredTags {
+				if _, ok := set[want]; !ok {
+					matched = false
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, b)
+	}
+	return out
 }
 
 func runSession(ctx context.Context, opts Options, cfg ResolvedConfig, args []string, asJSON bool) int {
@@ -482,7 +568,7 @@ func resolveBrowserForCall(ctx context.Context, opts Options, cfg ResolvedConfig
 		return cfg.Browser, ExitOK
 	}
 
-	browsers, status, rawBody, err := fetchBrowsers(ctx, opts.HTTPClient, cfg)
+	browsers, status, rawBody, err := fetchBrowsers(ctx, opts.HTTPClient, cfg, nil)
 	if err != nil {
 		return "", emitFailure(opts, asJSON, ExitFailure, wire.NewError(wire.CodeHubUnreachable, err.Error(), true))
 	}
@@ -512,8 +598,16 @@ func resolveBrowserForCall(ctx context.Context, opts Options, cfg ResolvedConfig
 	}
 }
 
-func fetchBrowsers(ctx context.Context, client *http.Client, cfg ResolvedConfig) ([]wire.BrowserView, int, []byte, error) {
-	req, err := newAuthedRequest(ctx, http.MethodGet, cfg.URL+"/v1/browsers", cfg.Key, nil)
+func fetchBrowsers(ctx context.Context, client *http.Client, cfg ResolvedConfig, tags []string) ([]wire.BrowserView, int, []byte, error) {
+	endpoint := cfg.URL + "/v1/browsers"
+	if len(tags) > 0 {
+		q := url.Values{}
+		for _, t := range tags {
+			q.Add("tag", t)
+		}
+		endpoint += "?" + q.Encode()
+	}
+	req, err := newAuthedRequest(ctx, http.MethodGet, endpoint, cfg.Key, nil)
 	if err != nil {
 		return nil, 0, nil, err
 	}
@@ -600,7 +694,7 @@ func printHelp(w io.Writer) {
 
 Usage:
   chrome-hub-cli [--browser <id>] [--session <name>] <chrome-use args...>
-  chrome-hub-cli browsers [--json]          List authorized profiles and live load (alias: list)
+  chrome-hub-cli browsers [id] [--tag <tag>] [--json]  List authorized profiles, tags, and live load (alias: list)
   chrome-hub-cli session list [--browser <id>] [--json]
   chrome-hub-cli session stop [name] [--browser <id>] [--json]
   chrome-hub-cli status [--json]            Check hub connectivity and configuration

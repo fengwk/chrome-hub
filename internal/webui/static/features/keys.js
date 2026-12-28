@@ -1,10 +1,13 @@
 import { api } from "../api/client.js";
+import { createIcon, createSpinner } from "../components/icons.js";
 import { openModal, closeModal } from "../components/modal.js";
 import { showToast } from "../components/toast.js";
 
 let newlyCreatedToken = null;
 
 function openCreateKeyModal(browsers, onCreated) {
+  let submitBtn = null;
+
   openModal({
     title: "签发新 API Key",
     renderBody: (body) => {
@@ -86,6 +89,11 @@ function openCreateKeyModal(browsers, onCreated) {
           return;
         }
 
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.replaceChildren(createSpinner(), document.createTextNode("生成中..."));
+        }
+
         try {
           const resp = await api.createKey({
             name: nameInput.value.trim(),
@@ -99,10 +107,14 @@ function openCreateKeyModal(browsers, onCreated) {
           };
           closeModal();
           showToast(`已签发 API Key "${resp.key.name}"`, "ok");
-          await onCreated();
+          await onCreated({ silent: true });
         } catch (err) {
           errBox.textContent = err.message;
           errBox.classList.remove("hidden");
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "生成 Key";
+          }
         }
       });
 
@@ -115,16 +127,16 @@ function openCreateKeyModal(browsers, onCreated) {
       cancel.textContent = "取消";
       cancel.addEventListener("click", closeModal);
 
-      const submit = document.createElement("button");
-      submit.type = "button";
-      submit.className = "btn btn-primary";
-      submit.textContent = "生成 Key";
-      submit.addEventListener("click", () => {
+      submitBtn = document.createElement("button");
+      submitBtn.type = "button";
+      submitBtn.className = "btn btn-primary";
+      submitBtn.textContent = "生成 Key";
+      submitBtn.addEventListener("click", () => {
         const form = document.getElementById("create-key-form");
         if (form) form.requestSubmit();
       });
 
-      foot.append(cancel, submit);
+      foot.append(cancel, submitBtn);
     },
   });
 }
@@ -141,15 +153,15 @@ export function renderKeysView(container, { keys, browsers, onRefresh }) {
   title.textContent = "API Keys";
   const sub = document.createElement("p");
   sub.className = "section-subtitle";
-  sub.textContent = "数据库仅存储 SHA-256 哈希；明文 Key 仅在签发时展示一次。";
+  sub.textContent = "数据库仅保存 SHA-256 哈希，明文 Key 仅在签发时展示一次";
   left.append(title, sub);
 
   const right = document.createElement("div");
-  right.className = "vnc-toolbar-group";
+  right.className = "action-group";
   const createBtn = document.createElement("button");
   createBtn.type = "button";
   createBtn.className = "btn btn-primary";
-  createBtn.textContent = "+ 签发 API Key";
+  createBtn.append(createIcon("plus", "icon icon-sm"), document.createTextNode("签发 API Key"));
   createBtn.addEventListener("click", () => openCreateKeyModal(browsers, onRefresh));
   right.appendChild(createBtn);
 
@@ -171,15 +183,19 @@ export function renderKeysView(container, { keys, browsers, onRefresh }) {
     snippet.textContent = `export CHROME_HUB_URL="${window.location.origin}"\nexport CHROME_HUB_KEY="${newlyCreatedToken.token}"`;
 
     const row = document.createElement("div");
-    row.className = "vnc-toolbar-group";
+    row.className = "action-group";
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "btn btn-sm btn-primary";
-    copyBtn.textContent = "复制明文 Key";
+    copyBtn.append(createIcon("copy", "icon icon-sm"), document.createTextNode("复制明文 Key"));
     copyBtn.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(newlyCreatedToken.token);
-        showToast("已复制到剪贴板", "ok");
+        copyBtn.replaceChildren(createIcon("check", "icon icon-sm"), document.createTextNode("已复制"));
+        showToast("API Key 已复制到剪贴板", "ok");
+        window.setTimeout(() => {
+          copyBtn.replaceChildren(createIcon("copy", "icon icon-sm"), document.createTextNode("复制明文 Key"));
+        }, 1800);
       } catch {
         showToast("无法访问剪贴板，请手动复制", "error");
       }
@@ -200,7 +216,7 @@ export function renderKeysView(container, { keys, browsers, onRefresh }) {
   if (keys.length === 0) {
     const empty = document.createElement("div");
     empty.className = "card empty-state";
-    empty.textContent = "尚无 API Key。点击右上角「+ 签发 API Key」创建调用凭证。";
+    empty.textContent = "尚无 API Key，点击右上角「签发 API Key」创建调用凭证。";
     container.appendChild(empty);
     return;
   }
@@ -241,24 +257,30 @@ export function renderKeysView(container, { keys, browsers, onRefresh }) {
     const cEnabled = document.createElement("td");
     const enBadge = document.createElement("span");
     enBadge.className = `badge ${k.enabled ? "badge-ok" : "badge-danger"}`;
-    enBadge.textContent = k.enabled ? "启用" : "停用";
+    const dot = document.createElement("span");
+    dot.className = "badge-dot";
+    enBadge.append(dot, document.createTextNode(k.enabled ? "启用" : "停用"));
     cEnabled.appendChild(enBadge);
 
     const cActions = document.createElement("td");
     const actRow = document.createElement("div");
-    actRow.className = "vnc-toolbar-group";
+    actRow.className = "action-group";
 
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
     toggleBtn.className = "btn btn-sm";
     toggleBtn.textContent = k.enabled ? "停用" : "启用";
     toggleBtn.addEventListener("click", async () => {
+      toggleBtn.disabled = true;
+      toggleBtn.replaceChildren(createSpinner(), document.createTextNode("处理中..."));
       try {
         await api.updateKey(k.id, { enabled: !k.enabled });
         showToast(`${k.name} 已${k.enabled ? "停用" : "启用"}`, "ok");
-        await onRefresh();
+        await onRefresh({ silent: true });
       } catch (err) {
         showToast(err.message, "error");
+        toggleBtn.disabled = false;
+        toggleBtn.textContent = k.enabled ? "停用" : "启用";
       }
     });
 
@@ -268,12 +290,16 @@ export function renderKeysView(container, { keys, browsers, onRefresh }) {
     delBtn.textContent = "吊销删除";
     delBtn.addEventListener("click", async () => {
       if (!window.confirm(`确认永久吊销 API Key "${k.name}"？`)) return;
+      delBtn.disabled = true;
+      delBtn.replaceChildren(createSpinner(), document.createTextNode("删除中..."));
       try {
         await api.deleteKey(k.id);
-        showToast(`已删除 ${k.name}`, "ok");
-        await onRefresh();
+        showToast(`已吊销删除 ${k.name}`, "ok");
+        await onRefresh({ silent: true });
       } catch (err) {
         showToast(err.message, "error");
+        delBtn.disabled = false;
+        delBtn.textContent = "吊销删除";
       }
     });
 

@@ -1,5 +1,5 @@
 import { api, APIError, getStoredAdminKey, setStoredAdminKey } from "./api/client.js";
-import { initThemeSwitcher } from "./components/theme.js";
+import { createSpinner } from "./components/icons.js";
 import { showToast } from "./components/toast.js";
 import { renderProfilesView } from "./features/profiles.js";
 import { renderKeysView } from "./features/keys.js";
@@ -12,29 +12,28 @@ const state = {
   browsers: [],
   sessions: [],
   keys: [],
+  refreshing: false,
   pollTimer: null,
 };
 
 const els = {
   version: document.getElementById("hub-version"),
   mainNav: document.getElementById("main-nav"),
-  themeSwitcher: document.getElementById("theme-switcher"),
   logoutBtn: document.getElementById("logout-btn"),
   authGate: document.getElementById("auth-gate"),
   authForm: document.getElementById("auth-form"),
+  authSubmitBtn: document.getElementById("auth-submit-btn"),
   adminKeyInput: document.getElementById("admin-key-input"),
   authError: document.getElementById("auth-error"),
   viewProfiles: document.getElementById("view-profiles"),
   viewKeys: document.getElementById("view-keys"),
 };
 
-initThemeSwitcher(els.themeSwitcher);
-
 async function loadHealthz() {
   try {
     const info = await api.healthz();
     if (info && info.version) {
-      els.version.textContent = `v${info.version}`;
+      els.version.textContent = info.version.startsWith("v") ? info.version : `v${info.version}`;
     }
   } catch {
     // Non-fatal.
@@ -68,6 +67,7 @@ function renderActiveView() {
     renderProfilesView(els.viewProfiles, {
       browsers: state.browsers,
       sessions: state.sessions,
+      refreshing: state.refreshing,
       onRefresh: refreshAll,
     });
   } else {
@@ -79,8 +79,12 @@ function renderActiveView() {
   }
 }
 
-async function refreshAll() {
+async function refreshAll({ silent = false } = {}) {
   if (!state.authed) return;
+  if (!silent) {
+    state.refreshing = true;
+    renderActiveView();
+  }
   try {
     const [bResp, sResp, kResp] = await Promise.all([
       api.listBrowsers(),
@@ -90,7 +94,6 @@ async function refreshAll() {
     state.browsers = (bResp && bResp.browsers) || [];
     state.sessions = (sResp && sResp.sessions) || [];
     state.keys = (kResp && kResp.keys) || [];
-    renderActiveView();
   } catch (err) {
     if (err instanceof APIError && (err.status === 401 || err.status === 403)) {
       setStoredAdminKey("");
@@ -98,7 +101,14 @@ async function refreshAll() {
       showToast("Admin Key 已失效，请重新登录", "error");
       return;
     }
-    showToast(`刷新失败: ${err.message}`, "error");
+    if (!silent) {
+      showToast(`刷新失败: ${err.message}`, "error");
+    }
+  } finally {
+    state.refreshing = false;
+    if (state.authed) {
+      renderActiveView();
+    }
   }
 }
 
@@ -106,7 +116,7 @@ function startPolling() {
   stopPolling();
   state.pollTimer = window.setInterval(() => {
     if (!document.hidden && state.authed && !document.querySelector(".modal-backdrop")) {
-      refreshAll();
+      refreshAll({ silent: true });
     }
   }, POLL_INTERVAL_MS);
 }
@@ -136,14 +146,21 @@ els.authForm.addEventListener("submit", async (ev) => {
   els.authError.classList.add("hidden");
   const key = els.adminKeyInput.value.trim();
   if (!key) return;
+
+  els.authSubmitBtn.disabled = true;
+  els.authSubmitBtn.replaceChildren(createSpinner(), document.createTextNode("验证中..."));
+
   try {
     await api.verifyAdminKey(key);
     setStoredAdminKey(key);
     setAuthedUI(true);
-    await refreshAll();
+    await refreshAll({ silent: true });
   } catch (err) {
     els.authError.textContent = err.message || "Admin Key 验证失败";
     els.authError.classList.remove("hidden");
+  } finally {
+    els.authSubmitBtn.disabled = false;
+    els.authSubmitBtn.textContent = "验证并进入";
   }
 });
 
@@ -157,7 +174,7 @@ async function boot() {
   try {
     await api.verifyAdminKey(existing);
     setAuthedUI(true);
-    await refreshAll();
+    await refreshAll({ silent: true });
   } catch {
     setStoredAdminKey("");
     setAuthedUI(false);

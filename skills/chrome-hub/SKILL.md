@@ -20,7 +20,7 @@ description: 通过 chrome-hub 操控远程已登录的 Chrome Profile，完成�
 ## Profile 选择、多 Agent 隔离与安全边界
 
 - **先查可用 Profile 与负载**（不要盲猜 Profile ID）：
-  - 先运行 `node "<skill-dir>/scripts/chrome-hub.mjs" browsers --json`，按 `description` 和 `tags` 确认授权账号；目标账号不明确时先向用户确认。
+  - 先运行 `node "<skill-dir>/scripts/chrome-hub.mjs" browsers --json`，按 `description` 和 `tags` 确认授权账号（也可用 `browsers --tag <tag> --json` 按标签过滤）；目标账号不明确时先向用户确认。
   - 多个可互换 Profile 中，优先选择 `status == "running"` 且 `load.sessions / load.maxSessions` 最低的。
   - 参数优先级：`--browser` > `CHROME_HUB_BROWSER` > 配置文件 `browser` > 唯一授权 Profile；`--session` > `CHROME_HUB_SESSION` > `AGENT_BROWSER_SESSION` > `default`。
 - **独立 Session 与串行边界**：

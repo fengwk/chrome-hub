@@ -1,3 +1,5 @@
+import { createIcon } from "./icons.js";
+
 let activeCleanup = null;
 
 export function closeModal() {
@@ -12,7 +14,15 @@ export function closeModal() {
   }
 }
 
-export function openModal({ title, wide = false, renderBody, renderFooter, onClose }) {
+export function openModal({
+  title = "",
+  wide = false,
+  customHeader = false,
+  closeOnEsc = true,
+  renderBody,
+  renderFooter,
+  onClose,
+}) {
   closeModal();
   const root = document.getElementById("modal-root");
   if (!root) return null;
@@ -25,31 +35,28 @@ export function openModal({ title, wide = false, renderBody, renderFooter, onClo
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-modal", "true");
 
-  const head = document.createElement("div");
-  head.className = "modal-head";
+  if (!customHeader) {
+    const head = document.createElement("div");
+    head.className = "modal-head";
 
-  const heading = document.createElement("h3");
-  heading.className = "modal-title";
-  heading.textContent = title;
+    const heading = document.createElement("h3");
+    heading.className = "modal-title";
+    heading.textContent = title;
 
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "btn btn-sm";
-  closeBtn.textContent = "关闭";
-  closeBtn.addEventListener("click", closeModal);
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn btn-ghost btn-icon";
+    closeBtn.setAttribute("aria-label", "关闭");
+    closeBtn.appendChild(createIcon("x", "icon"));
+    closeBtn.addEventListener("click", closeModal);
 
-  head.append(heading, closeBtn);
-  panel.appendChild(head);
+    head.append(heading, closeBtn);
+    panel.appendChild(head);
+  }
 
   const body = document.createElement("div");
-  body.className = wide ? "" : "modal-body";
-  if (wide) {
-    body.style.display = "flex";
-    body.style.flexDirection = "column";
-    body.style.flex = "1";
-    body.style.minHeight = "0";
-  }
-  renderBody(body);
+  body.className = wide || customHeader ? "modal-body-flush" : "modal-body";
+  renderBody(body, { close: closeModal });
   panel.appendChild(body);
 
   if (renderFooter) {
@@ -63,6 +70,7 @@ export function openModal({ title, wide = false, renderBody, renderFooter, onClo
   root.appendChild(backdrop);
 
   const onKeyDown = (ev) => {
+    if (!closeOnEsc) return;
     if (ev.key === "Escape") {
       closeModal();
     }

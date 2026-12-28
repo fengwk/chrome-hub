@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strings"
 
 	"github.com/fengwk/chrome-hub/internal/guard"
 	"github.com/fengwk/chrome-hub/internal/runtime"
@@ -26,9 +27,14 @@ func (s *Server) handleListBrowsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	requiredTags := parseTagQuery(r.URL.Query()["tag"])
+
 	views := make([]wire.BrowserView, 0, len(profiles))
 	for _, p := range profiles {
 		if !principal.AllowsBrowser(p.ID) {
+			continue
+		}
+		if len(requiredTags) > 0 && !hasAllTags(p.Tags, requiredTags) {
 			continue
 		}
 		status := runtime.StatusStopped
@@ -67,6 +73,41 @@ func (s *Server) handleListBrowsers(w http.ResponseWriter, r *http.Request) {
 		Success:  true,
 		Browsers: views,
 	})
+}
+
+func parseTagQuery(raw []string) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	for _, item := range raw {
+		for _, part := range strings.Split(item, ",") {
+			tag := strings.TrimSpace(part)
+			if tag == "" {
+				continue
+			}
+			if _, ok := seen[tag]; ok {
+				continue
+			}
+			seen[tag] = struct{}{}
+			out = append(out, tag)
+		}
+	}
+	return out
+}
+
+func hasAllTags(profileTags, required []string) bool {
+	if len(required) == 0 {
+		return true
+	}
+	set := make(map[string]struct{}, len(profileTags))
+	for _, t := range profileTags {
+		set[t] = struct{}{}
+	}
+	for _, want := range required {
+		if _, ok := set[want]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {

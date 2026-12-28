@@ -244,6 +244,29 @@ func TestAdminCRUDKeyScopingAndBrowserDiscovery(t *testing.T) {
 		t.Fatalf("unexpected browser load/status: %+v", b)
 	}
 
+	// Tag query filtering on /v1/browsers (admin key can see both profiles)
+	rec = env.do(http.MethodGet, "/v1/browsers?tag=ai&tag=jp", testAdminKey, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/browsers?tag=ai&tag=jp = %d: %s", rec.Code, rec.Body.String())
+	}
+	var taggedResp wire.BrowsersResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &taggedResp); err != nil {
+		t.Fatalf("decode tagged browsers: %v", err)
+	}
+	if len(taggedResp.Browsers) != 1 || taggedResp.Browsers[0].ID != "work" {
+		t.Fatalf("expected only [work] for tag=ai&tag=jp, got %+v", taggedResp.Browsers)
+	}
+	rec = env.do(http.MethodGet, "/v1/browsers?tag=ai,cn", testAdminKey, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/browsers?tag=ai,cn = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &taggedResp); err != nil {
+		t.Fatalf("decode tagged browsers: %v", err)
+	}
+	if len(taggedResp.Browsers) != 0 {
+		t.Fatalf("expected empty list for non-overlapping tags ai,cn, got %+v", taggedResp.Browsers)
+	}
+
 	// Scoped key rejected on unauthorized profile "personal"
 	rec = env.do(http.MethodPost, "/v1/browsers/personal/sessions/s1/exec", keyResp.Token, strings.NewReader(`{"argv":["title"]}`))
 	if rec.Code != http.StatusForbidden {

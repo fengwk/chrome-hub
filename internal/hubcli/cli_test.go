@@ -189,3 +189,73 @@ func TestRunExecInterruptedStreamReportsUnknownOutcome(t *testing.T) {
 		t.Errorf("got %+v, want non-retryable %s", env, wire.CodeActionOutcomeUnknown)
 	}
 }
+
+func TestRunBrowsersFilterByTagAndProfileID(t *testing.T) {
+	var seenQueries []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/browsers" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		seenQueries = append(seenQueries, r.URL.RawQuery)
+		_ = json.NewEncoder(w).Encode(wire.BrowsersResponse{
+			Success: true,
+			Browsers: []wire.BrowserView{
+				{ID: "p1", Name: "Flow", Tags: []string{"gflow", "ultra"}, Status: "running", Load: wire.BrowserLoad{MaxSessions: 2}},
+				{ID: "p2", Name: "Jimeng", Tags: []string{"jimeng"}, Status: "running", Load: wire.BrowserLoad{MaxSessions: 1}},
+			},
+		})
+	}))
+	defer ts.Close()
+
+	env := func(k string) string {
+		if k == "CHROME_HUB_URL" {
+			return ts.URL
+		}
+		if k == "CHROME_HUB_KEY" {
+			return "k"
+		}
+		return ""
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{"browsers", "--tag", "gflow", "--tag=ultra", "--json"}, Options{
+		Stdout:     &stdout,
+		Stderr:     &stderr,
+		LookupEnv:  env,
+		ConfigPath: filepath.Join(t.TempDir(), "missing.json"),
+		HTTPClient: ts.Client(),
+	})
+	if code != ExitOK {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	var resp wire.BrowsersResponse
+	if err := json.Unmarshal(stdout.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Browsers) != 1 || resp.Browsers[0].ID != "p1" || len(resp.Browsers[0].Tags) != 2 {
+		t.Fatalf("unexpected browsers: %+v", resp.Browsers)
+	}
+	if len(seenQueries) != 1 || !strings.Contains(seenQueries[0], "tag=gflow") || !strings.Contains(seenQueries[0], "tag=ultra") {
+		t.Fatalf("unexpected query forwarded to server: %v", seenQueries)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(context.Background(), []string{"browsers", "p2", "--json"}, Options{
+		Stdout:     &stdout,
+		Stderr:     &stderr,
+		LookupEnv:  env,
+		ConfigPath: filepath.Join(t.TempDir(), "missing.json"),
+		HTTPClient: ts.Client(),
+	})
+	if code != ExitOK {
+		t.Fatalf("profile id filter exit=%d stderr=%s", code, stderr.String())
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Browsers) != 1 || resp.Browsers[0].ID != "p2" {
+		t.Fatalf("expected only p2, got %+v", resp.Browsers)
+	}
+}

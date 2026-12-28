@@ -4,35 +4,34 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>chrome-hub</title>
-  <script>
-    (function () {
-      var pref = "system";
-      try { pref = localStorage.getItem("chrome-hub-theme") || "system"; } catch (_) {}
-      var dark = pref === "dark" || (pref === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
-    })();
-  </script>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/styles/tokens.css" />
   <link rel="stylesheet" href="/styles/base.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand">
-        <h1 class="brand-title">chrome-hub</h1>
-        <span id="hub-version" class="brand-version"></span>
-      </div>
-      <div class="topbar-controls">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <circle cx="12" cy="12" r="3.2" />
+              <line x1="12" y1="8.8" x2="20.4" y2="8.8" />
+              <line x1="9.2" y1="13.6" x2="5" y2="6.3" />
+              <line x1="14.8" y1="13.6" x2="10.6" y2="20.9" />
+            </svg>
+          </span>
+          <h1 class="brand-title">chrome-hub</h1>
+          <span id="hub-version" class="brand-version"></span>
+        </div>
         <nav id="main-nav" class="nav-tabs hidden" aria-label="Primary">
           <button type="button" class="nav-tab active" data-view="profiles">Profiles</button>
           <button type="button" class="nav-tab" data-view="keys">API Keys</button>
         </nav>
-        <div id="theme-switcher" class="theme-switcher" role="group" aria-label="Theme">
-          <button type="button" class="theme-btn" data-theme-pref="light">Light</button>
-          <button type="button" class="theme-btn" data-theme-pref="dark">Dark</button>
-          <button type="button" class="theme-btn" data-theme-pref="system">Auto</button>
-        </div>
-        <button id="logout-btn" type="button" class="btn btn-sm hidden">退出登录</button>
+      </div>
+      <div class="topbar-controls">
+        <button id="logout-btn" type="button" class="btn btn-sm btn-ghost hidden">退出登录</button>
       </div>
     </div>
   </header>
@@ -40,15 +39,23 @@
   <main class="container">
     <section id="auth-gate" class="auth-wrap hidden">
       <div class="card card-pad">
-        <h2 class="auth-title">管理员登录</h2>
+        <div class="auth-brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+          </span>
+          <h2 class="auth-title">管理员登录</h2>
+        </div>
         <p class="section-subtitle">输入服务端配置的 <code>CHROME_HUB_ADMIN_KEY</code> 以管理 Profile、API Key 与 VNC 登录。</p>
-        <form id="auth-form" class="form-stack" style="margin-top: 16px;">
+        <form id="auth-form" class="form-stack" style="margin-top: 18px;">
           <div class="field">
             <label for="admin-key-input">Admin Key</label>
             <input id="admin-key-input" type="password" class="mono" autocomplete="current-password" placeholder="粘贴 CHROME_HUB_ADMIN_KEY" required />
           </div>
           <div id="auth-error" class="profile-error hidden"></div>
-          <button type="submit" class="btn btn-primary">验证并进入</button>
+          <button id="auth-submit-btn" type="submit" class="btn btn-primary auth-submit">验证并进入</button>
         </form>
       </div>
     </section>
