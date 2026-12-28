@@ -300,3 +300,8 @@ skills/chrome-hub/        通用 Agent Skill 和命令参考（纯 Markdown）
 | 服务端重启后会话丢失 | 进行中的任务中断 | 有意取舍；调用方需能安全重做 |
 | **待定**：项目许可证 | — | 由维护者决定后补 `LICENSE` |
 | **待定**：chrome-use 站点适配器包（`site` 命令）在服务端的同步策略 | 自动同步会在服务端拉取代码 | V1 关闭自动同步，只允许运行镜像内固定版本的适配器；M1 前确认 |
+
+## 11. 后续增强计划
+
+- **全局默认代理与 Profile 代理模式**：复用 SQLite `settings` 表提供全局默认代理配置（如 `default_proxy`），为 Profile 的代理增加三种模式——`inherit`（继承全局代理）、`direct`（显式直连，用于国内站点如即梦）和 `custom`（单 Profile 自定义出口）；修改全局代理时支持一键批量重启受影响的 `inherit` Profile。
+- **单 Profile 内存指标修正**：`SampleMetrics` 当前按进程树统计 RSS 时容易重复计入容器内共享页/多进程内存，后续改为仅按目标 Chrome 进程组（`pgid`）聚合真实私有/PSS 内存。
