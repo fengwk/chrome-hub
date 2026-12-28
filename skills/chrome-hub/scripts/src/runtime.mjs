@@ -96,7 +96,7 @@ export async function ensureBinary({
   platform = process.platform,
   arch = process.arch,
   log = (msg) => process.stderr.write(`${msg}\n`),
-  fetchImpl = globalThis.fetch,
+  httpClient,
 } = {}) {
   const status = inspectBinaryStatus({ env, platform, arch });
   if (status.source === 'env') {
@@ -108,7 +108,7 @@ export async function ensureBinary({
   if (status.ready) {
     return { binPath: status.binPath, source: status.source };
   }
-  return await installFromRelease({ env, platform, arch, log, fetchImpl });
+  return await installFromRelease({ env, platform, arch, log, ...(httpClient ? { httpClient } : {}) });
 }
 
 export function detectSetupHint(outputText, scriptPath, skillDir) {

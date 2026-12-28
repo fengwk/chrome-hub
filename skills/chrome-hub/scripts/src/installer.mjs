@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { extractFileFromTarGz, isTarGzFile } from './archive.mjs';
+import { httpGet } from './http.mjs';
 
 export const DEFAULT_REPO = 'fengwk/chrome-hub';
 export const BINARY_BASENAME = 'chrome-hub-cli';
@@ -107,25 +108,7 @@ function buildHeaders(env, accept = 'application/vnd.github+json') {
   return headers;
 }
 
-async function fetchWithTimeout(url, init = {}, timeoutMs = DOWNLOAD_TIMEOUT_MS, fetchImpl = globalThis.fetch) {
-  if (typeof fetchImpl !== 'function') {
-    throw new Error('Node.js >= 18 with built-in fetch is required to download chrome-hub-cli');
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetchImpl(url, { ...init, signal: controller.signal });
-  } catch (err) {
-    if (err && err.name === 'AbortError') {
-      throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)}s requesting ${url}`);
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export async function resolveReleaseDownload({ target, env = process.env, versionTag = '', fetchImpl = globalThis.fetch }) {
+export async function resolveReleaseDownload({ target, env = process.env, versionTag = '', httpClient = httpGet }) {
   const pinnedTag = (versionTag || env.CHROME_HUB_VERSION || '').trim();
   const baseOverride = (env.CHROME_HUB_DOWNLOAD_BASE_URL || '').trim().replace(/\/+$/, '');
 
@@ -142,11 +125,11 @@ export async function resolveReleaseDownload({ target, env = process.env, versio
   const apiBase = (env.CHROME_HUB_RELEASE_API_URL || `https://api.github.com/repos/${repo}/releases`).trim().replace(/\/+$/, '');
   const apiUrl = pinnedTag ? `${apiBase}/tags/${encodeURIComponent(pinnedTag)}` : `${apiBase}?per_page=10`;
 
-  const resp = await fetchWithTimeout(apiUrl, { headers: buildHeaders(env) }, 30_000, fetchImpl);
+  const resp = await httpClient(apiUrl, { headers: buildHeaders(env), env, timeoutMs: 30_000 });
   if (!resp.ok) {
     throw new Error(`GitHub Release query failed (HTTP ${resp.status}) at ${apiUrl}`);
   }
-  const payload = await resp.json();
+  const payload = resp.json();
   const releases = Array.isArray(payload) ? payload : [payload];
 
   const candidate = releases.find((rel) => {
@@ -255,20 +238,20 @@ function writeMetadata(cacheDir, meta) {
   fs.renameSync(tmpPath, metaPath);
 }
 
-async function downloadText(url, env, fetchImpl) {
-  const resp = await fetchWithTimeout(url, { headers: buildHeaders(env, null) }, 30_000, fetchImpl);
+async function downloadText(url, env, httpClient) {
+  const resp = await httpClient(url, { headers: buildHeaders(env, null), env, timeoutMs: 30_000 });
   if (!resp.ok) {
     throw new Error(`Download failed (HTTP ${resp.status}) at ${url}`);
   }
-  return await resp.text();
+  return resp.text();
 }
 
-async function downloadBuffer(url, env, fetchImpl) {
-  const resp = await fetchWithTimeout(url, { headers: buildHeaders(env, null) }, DOWNLOAD_TIMEOUT_MS, fetchImpl);
+async function downloadBuffer(url, env, httpClient) {
+  const resp = await httpClient(url, { headers: buildHeaders(env, null), env, timeoutMs: DOWNLOAD_TIMEOUT_MS });
   if (!resp.ok) {
     throw new Error(`Download failed (HTTP ${resp.status}) at ${url}`);
   }
-  return Buffer.from(await resp.arrayBuffer());
+  return resp.body;
 }
 
 export async function installFromRelease({
@@ -278,7 +261,7 @@ export async function installFromRelease({
   versionTag = '',
   force = false,
   log = (msg) => process.stderr.write(`${msg}\n`),
-  fetchImpl = globalThis.fetch,
+  httpClient = httpGet,
 } = {}) {
   const target = resolveTargetAsset(platform, arch);
   const cacheDir = resolveCacheDir(env);
@@ -289,16 +272,16 @@ export async function installFromRelease({
       return { binPath: destPath, source: 'cache', tag: readInstallMetadata(cacheDir)?.tag || null };
     }
 
-    const release = await resolveReleaseDownload({ target, env, versionTag, fetchImpl });
+    const release = await resolveReleaseDownload({ target, env, versionTag, httpClient });
     log(`[chrome-hub-skill] Downloading ${BINARY_BASENAME} ${release.tag} (${target.goos}/${target.goarch})...`);
 
-    const archiveBuf = await downloadBuffer(release.assetUrl, env, fetchImpl);
+    const archiveBuf = await downloadBuffer(release.assetUrl, env, httpClient);
     let checksumText;
     try {
-      checksumText = await downloadText(release.checksumUrl, env, fetchImpl);
+      checksumText = await downloadText(release.checksumUrl, env, httpClient);
     } catch (err) {
       if (!release.fallbackChecksumUrl) throw err;
-      checksumText = await downloadText(release.fallbackChecksumUrl, env, fetchImpl);
+      checksumText = await downloadText(release.fallbackChecksumUrl, env, httpClient);
     }
 
     const expectedHash = parseExpectedSha256(checksumText, target.assetName);

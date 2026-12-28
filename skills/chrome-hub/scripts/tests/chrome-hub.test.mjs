@@ -7,6 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createSingleFileTarGz, extractFileFromTarGz } from '../src/archive.mjs';
+import { httpGet, resolveProxyUrl, shouldBypassProxy } from '../src/http.mjs';
 import {
   applyDownloadMirror,
   installFromLocal,
@@ -287,5 +288,49 @@ test('inspectBinaryStatus honors explicit CHROME_HUB_BIN override and wrapper he
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('httpGet respects HTTP_PROXY / NO_PROXY and strips Authorization on cross-origin redirect', async () => {
+  assert.equal(shouldBypassProxy('127.0.0.1', 'localhost,127.0.0.1,.internal'), true);
+  assert.equal(shouldBypassProxy('192.168.1.50', '192.168.0.0/16'), true);
+  assert.equal(shouldBypassProxy('api.github.com', 'localhost,127.0.0.1,.internal'), false);
+  assert.equal(
+    resolveProxyUrl(new URL('https://api.github.com'), { https_proxy: 'http://proxy.local:7890' })?.href,
+    'http://proxy.local:7890/',
+  );
+  assert.equal(
+    resolveProxyUrl(new URL('http://127.0.0.1:8080'), { http_proxy: 'http://proxy.local:7890', no_proxy: '127.0.0.1' }),
+    null,
+  );
+
+  // Verify redirect follows to another origin without leaking Authorization header.
+  let seenAuthOnTarget = null;
+  const targetSrv = http.createServer((req, res) => {
+    seenAuthOnTarget = req.headers.authorization || null;
+    res.end('redirected-ok');
+  });
+  await new Promise((resolve) => targetSrv.listen(0, '127.0.0.1', resolve));
+
+  const redirectSrv = http.createServer((req, res) => {
+    res.statusCode = 302;
+    res.setHeader('location', `http://127.0.0.1:${targetSrv.address().port}/asset`);
+    res.end();
+  });
+  await new Promise((resolve) => redirectSrv.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const res = await httpGet(`http://127.0.0.1:${redirectSrv.address().port}/start`, {
+      headers: { Authorization: 'Bearer secret-token' },
+      env: {},
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.text(), 'redirected-ok');
+    assert.equal(seenAuthOnTarget, null);
+  } finally {
+    redirectSrv.closeAllConnections?.();
+    redirectSrv.close();
+    targetSrv.closeAllConnections?.();
+    targetSrv.close();
   }
 });

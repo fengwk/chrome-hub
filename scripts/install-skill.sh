@@ -32,6 +32,7 @@ for file in \
     scripts/chrome-hub.mjs \
     scripts/README.md \
     scripts/src/archive.mjs \
+    scripts/src/http.mjs \
     scripts/src/installer.mjs \
     scripts/src/runtime.mjs; do
     if [[ ! -f $skill/$file || ! -s $skill/$file ]]; then

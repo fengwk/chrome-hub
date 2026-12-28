@@ -5,6 +5,7 @@
 - `scripts/chrome-hub.mjs`：入口分发器，透传所有 `chrome-hub-cli` 命令与参数。
 - `scripts/src/runtime.mjs`：解析可执行文件（`CHROME_HUB_BIN` → 缓存目录 → `PATH` → 首次自动下载），并在缺失连接配置失败时输出引导提示。
 - `scripts/src/installer.mjs`：从 `fengwk/chrome-hub` GitHub Releases 拉取对应平台的 `.tar.gz`、校验 SHA-256 并原子写入缓存目录（支持并发安装锁与镜像源覆盖）。
+- `scripts/src/http.mjs`：零依赖 HTTP(S) 下载客户端，原生支持 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` 代理与跨源重定向去凭据。
 - `scripts/src/archive.mjs`：纯 Node `.tar.gz` 解压器（不依赖系统外部 `tar` 命令）。
 
 正常调用不联网、不改系统 `PATH`；首次执行且本机未找到 `chrome-hub-cli` 时，自动下载到 `~/.chrome-hub/bin/chrome-hub-cli`（Windows 为 `%USERPROFILE%\.chrome-hub\bin\chrome-hub-cli.exe`）后直接执行原命令。
@@ -57,6 +58,7 @@ node "<skill-dir>/scripts/chrome-hub.mjs" --wrapper-help
 | `CHROME_HUB_GITHUB_MIRROR` | 为 `https://github.com/...` 下载链接增加镜像前缀 |
 | `CHROME_HUB_DOWNLOAD_BASE_URL` | 自定义下载镜像基地址（按 `<base>/<tag>/<asset>` 拼接；配合 `CHROME_HUB_VERSION` 可完全绕过 GitHub API） |
 | `GITHUB_TOKEN` / `GH_TOKEN` | 可选，用于提高 GitHub Releases API 速率上限 |
+| `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | 遵循标准代理环境变量（自动支持 HTTP 代理与 HTTPS CONNECT 隧道） |
 
 若目标环境无外网，可在有 Go 工具链的机器上编译 `chrome-hub-cli` 后通过 `CHROME_HUB_BIN` 或 `--wrapper-update --local <路径>` 使用。
 
