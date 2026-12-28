@@ -54,10 +54,23 @@ func (l *fakeLauncher) Launch(_ context.Context, spec LaunchSpec) (ProcessHandle
 func TestBuildChildEnvExcludesHostSecrets(t *testing.T) {
 	t.Setenv("CHROME_HUB_ADMIN_KEY", "top-secret-key")
 	env := BuildChildEnv(":100", "/tmp/h", "/tmp/s", "/tmp/t")
+	var hasSessionGCTTL, hasNoAutoUpdate bool
 	for _, kv := range env {
 		if strings.Contains(kv, "CHROME_HUB_ADMIN_KEY") || strings.Contains(kv, "top-secret-key") {
 			t.Fatalf("child env leaked server secret: %s", kv)
 		}
+		if kv == "AGENT_BROWSER_SESSION_GC_TTL_SECS=600" {
+			hasSessionGCTTL = true
+		}
+		if kv == "USE_NO_AUTOUPDATE=1" {
+			hasNoAutoUpdate = true
+		}
+	}
+	if !hasSessionGCTTL {
+		t.Fatalf("expected AGENT_BROWSER_SESSION_GC_TTL_SECS=600 in child env: %v", env)
+	}
+	if !hasNoAutoUpdate {
+		t.Fatalf("expected USE_NO_AUTOUPDATE=1 in child env: %v", env)
 	}
 }
 

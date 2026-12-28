@@ -94,7 +94,9 @@ func BuildChildEnv(display, home, socketDir, tmpDir string) []string {
 		"HOME=" + home,
 		"TMPDIR=" + tmpDir,
 		"AGENT_BROWSER_SOCKET_DIR=" + socketDir,
+		"AGENT_BROWSER_SESSION_GC_TTL_SECS=600",
 		"CHROME_USE_NO_UPDATE_CHECK=1",
+		"USE_NO_AUTOUPDATE=1",
 		"CHROME_USE_AUTO_UPGRADE=0",
 		"AGENT_BROWSER_SITES_NO_AUTO_UPDATE=1",
 	}
