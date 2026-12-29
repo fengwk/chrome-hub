@@ -12,11 +12,17 @@ function setBtnContent(btn, iconOrSpinner, label) {
   if (label) btn.appendChild(document.createTextNode(label));
 }
 
+const DEFAULT_VNC_WIDTH = 1280;
+const DEFAULT_VNC_HEIGHT = 900;
+
 export function openVNCViewer(profile, { onRefresh } = {}) {
   let rfb = null;
   let closed = false;
   let restarting = false;
   let connecting = false;
+  let fbWidth = DEFAULT_VNC_WIDTH;
+  let fbHeight = DEFAULT_VNC_HEIGHT;
+  let cleanupListeners = null;
 
   const disconnect = () => {
     if (rfb) {
@@ -36,6 +42,10 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
     closeOnEsc: false,
     onClose: () => {
       closed = true;
+      if (cleanupListeners) {
+        cleanupListeners();
+        cleanupListeners = null;
+      }
       disconnect();
     },
     renderBody: (container, { close }) => {
@@ -67,7 +77,9 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
       statusBadge.className = "badge badge-warn";
       const statusDot = document.createElement("span");
       statusDot.className = "badge-dot";
-      const statusText = document.createTextNode("连接中...");
+      const statusText = document.createElement("span");
+      statusText.className = "badge-label";
+      statusText.textContent = "连接中...";
       statusBadge.append(statusDot, statusText);
 
       left.append(titleGroup, statusBadge);
@@ -155,9 +167,73 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
       shell.append(topbar, stageWrap);
       container.appendChild(shell);
 
+      const syncStageSize = () => {
+        if (closed) return;
+        if (document.fullscreenElement === shell) {
+          stageWrap.style.width = "";
+          stageWrap.style.height = "";
+          return;
+        }
+        const pad = window.innerWidth <= 640 ? 16 : 36;
+        const maxPanelW = Math.max(320, window.innerWidth - pad);
+        const maxPanelH = Math.max(240, window.innerHeight - pad);
+
+        const compute = (barH) => {
+          const availW = Math.max(280, maxPanelW - 2);
+          const availH = Math.max(200, maxPanelH - barH - 2);
+          const scale = Math.min(1, availW / fbWidth, availH / fbHeight);
+          return {
+            w: Math.max(280, Math.round(fbWidth * scale)),
+            h: Math.max(200, Math.round(fbHeight * scale)),
+          };
+        };
+
+        const firstBarH = Math.ceil(topbar.getBoundingClientRect().height) || 49;
+        let dims = compute(firstBarH);
+        stageWrap.style.width = `${dims.w}px`;
+        stageWrap.style.height = `${dims.h}px`;
+
+        // If the topbar wrapped to a second row at the fitted width, re-fit height cleanly.
+        const secondBarH = Math.ceil(topbar.getBoundingClientRect().height) || firstBarH;
+        if (secondBarH !== firstBarH) {
+          dims = compute(secondBarH);
+          stageWrap.style.width = `${dims.w}px`;
+          stageWrap.style.height = `${dims.h}px`;
+        }
+      };
+
+      const syncCanvasDimensions = () => {
+        const canvas = stage.querySelector("canvas");
+        if (!canvas || !canvas.width || !canvas.height) return;
+        if (canvas.width !== fbWidth || canvas.height !== fbHeight) {
+          fbWidth = canvas.width;
+          fbHeight = canvas.height;
+          syncStageSize();
+        }
+      };
+
+      const canvasObserver = new MutationObserver(syncCanvasDimensions);
+      canvasObserver.observe(stage, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["width", "height"],
+      });
+
+      window.addEventListener("resize", syncStageSize);
+      document.addEventListener("fullscreenchange", syncStageSize);
+      cleanupListeners = () => {
+        canvasObserver.disconnect();
+        window.removeEventListener("resize", syncStageSize);
+        document.removeEventListener("fullscreenchange", syncStageSize);
+      };
+
+      syncStageSize();
+      window.requestAnimationFrame(syncStageSize);
+
       const setStatus = (text, kind) => {
         statusBadge.className = `badge badge-${kind}`;
-        statusText.nodeValue = text;
+        statusText.textContent = text;
       };
 
       const showOverlay = (title, sub = "", { loading = true, retryAction = false } = {}) => {
@@ -234,6 +310,8 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
             setBtnContent(reconnectBtn, createIcon("plug", "icon icon-sm"), "重连");
             setStatus("已连接", "ok");
             hideOverlay();
+            syncCanvasDimensions();
+            syncStageSize();
             syncControls();
           });
 

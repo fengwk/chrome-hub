@@ -86,4 +86,7 @@ export const api = {
   createKey: (payload) => request("POST", "/v1/admin/keys", payload),
   updateKey: (id, payload) => request("PUT", `/v1/admin/keys/${encodeURIComponent(id)}`, payload),
   deleteKey: (id) => request("DELETE", `/v1/admin/keys/${encodeURIComponent(id)}`),
+
+  getSetting: (key) => request("GET", `/v1/admin/settings/${encodeURIComponent(key)}`),
+  putSetting: (key, value) => request("PUT", `/v1/admin/settings/${encodeURIComponent(key)}`, { value }),
 };

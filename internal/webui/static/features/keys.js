@@ -247,7 +247,10 @@ export function renderKeysView(container, { keys, browsers, onRefresh }) {
     const cScope = document.createElement("td");
     const scopeBadge = document.createElement("span");
     scopeBadge.className = `badge ${k.scope === "global" ? "badge-info" : "badge-muted"}`;
-    scopeBadge.textContent = k.scope;
+    const scopeLabel = document.createElement("span");
+    scopeLabel.className = "badge-label";
+    scopeLabel.textContent = k.scope;
+    scopeBadge.appendChild(scopeLabel);
     cScope.appendChild(scopeBadge);
 
     const cBrowsers = document.createElement("td");
@@ -259,7 +262,10 @@ export function renderKeysView(container, { keys, browsers, onRefresh }) {
     enBadge.className = `badge ${k.enabled ? "badge-ok" : "badge-danger"}`;
     const dot = document.createElement("span");
     dot.className = "badge-dot";
-    enBadge.append(dot, document.createTextNode(k.enabled ? "启用" : "停用"));
+    const enLabel = document.createElement("span");
+    enLabel.className = "badge-label";
+    enLabel.textContent = k.enabled ? "启用" : "停用";
+    enBadge.append(dot, enLabel);
     cEnabled.appendChild(enBadge);
 
     const cActions = document.createElement("td");

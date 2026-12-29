@@ -432,3 +432,80 @@ func TestExecStreamingAuditLogSafetyAndFileTransfer(t *testing.T) {
 		t.Fatalf("session s1 still listed after delete: %s", rec.Body.String())
 	}
 }
+
+func TestAdminDefaultProxySettingAndEffectiveProxy(t *testing.T) {
+	env := newFullTestEnv(t, nil)
+
+	// Unset default_proxy returns 200 with empty value instead of 404.
+	rec := env.do(http.MethodGet, "/v1/admin/settings/default_proxy", testAdminKey, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET unset default_proxy = %d: %s", rec.Code, rec.Body.String())
+	}
+	var setResp struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &setResp); err != nil || setResp.Value != "" {
+		t.Fatalf("unexpected unset default_proxy response: %s", rec.Body.String())
+	}
+
+	// Reject invalid default_proxy values (including "direct").
+	for _, bad := range []string{"direct", "ftp://proxy:21", "http://user:pass@proxy:8080"} {
+		rec = env.do(http.MethodPut, "/v1/admin/settings/default_proxy", testAdminKey, strings.NewReader(`{"value":"`+bad+`"}`))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("PUT invalid default_proxy=%q got %d, want 400: %s", bad, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Set valid global default proxy.
+	rec = env.do(http.MethodPut, "/v1/admin/settings/default_proxy", testAdminKey, strings.NewReader(`{"value":"http://192.168.1.2:7890"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT valid default_proxy = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Create 3 profiles: inherit (""), direct ("direct"), and custom override.
+	for _, body := range []string{
+		`{"id":"p-inherit","name":"Inherit","proxy":""}`,
+		`{"id":"p-direct","name":"Direct","proxy":"direct"}`,
+		`{"id":"p-custom","name":"Custom","proxy":"socks5://10.0.0.1:1080"}`,
+	} {
+		rec = env.do(http.MethodPost, "/v1/admin/browsers", testAdminKey, strings.NewReader(body))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create profile %s = %d: %s", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	rec = env.do(http.MethodGet, "/v1/admin/browsers", testAdminKey, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list admin browsers = %d: %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Browsers []struct {
+			ID             string `json:"id"`
+			Proxy          string `json:"proxy"`
+			EffectiveProxy string `json:"effectiveProxy"`
+		} `json:"browsers"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode browsers: %v", err)
+	}
+	wantEff := map[string]string{
+		"p-inherit": "http://192.168.1.2:7890",
+		"p-direct":  "",
+		"p-custom":  "socks5://10.0.0.1:1080",
+	}
+	for _, b := range listResp.Browsers {
+		if want, ok := wantEff[b.ID]; ok && b.EffectiveProxy != want {
+			t.Errorf("browser %s effectiveProxy = %q, want %q", b.ID, b.EffectiveProxy, want)
+		}
+	}
+
+	// Clearing global proxy persists empty string and restores inherit to direct.
+	rec = env.do(http.MethodPut, "/v1/admin/settings/default_proxy", testAdminKey, strings.NewReader(`{"value":""}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear default_proxy = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = env.do(http.MethodGet, "/v1/admin/browsers/p-inherit", testAdminKey, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"effectiveProxy":""`) {
+		t.Fatalf("expected cleared effectiveProxy for p-inherit, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

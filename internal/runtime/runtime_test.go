@@ -152,3 +152,81 @@ func TestManagerLifecycleAndCrashAutoRestart(t *testing.T) {
 		t.Errorf("status after Stop = %q, want stopped", st)
 	}
 }
+
+func TestManagerResolvesGlobalDefaultProxy(t *testing.T) {
+	dataDir := t.TempDir()
+	sockDir := t.TempDir()
+
+	var currentDefault atomic.Value
+	currentDefault.Store("http://192.168.1.2:7890")
+
+	launcher := &fakeLauncher{}
+	mgr := NewManager(dataDir, sockDir, nil,
+		WithLauncher(launcher),
+		WithDefaultProxyResolver(func(_ context.Context) string {
+			v, _ := currentDefault.Load().(string)
+			return v
+		}),
+	)
+	defer mgr.Shutdown(context.Background())
+
+	ctx := context.Background()
+
+	// 1. Inheriting profile picks up global default proxy.
+	inheritProf := store.Profile{ID: "p-inherit", Name: "Inherit", MaxSessions: 2, Proxy: "", Enabled: true}
+	info, err := mgr.Start(ctx, inheritProf)
+	if err != nil {
+		t.Fatalf("Start inherit: %v", err)
+	}
+	if info.AppliedProxy != "http://192.168.1.2:7890" {
+		t.Fatalf("inherit AppliedProxy = %q, want global proxy", info.AppliedProxy)
+	}
+
+	// 2. Direct profile bypasses global default proxy.
+	directProf := store.Profile{ID: "p-direct", Name: "Direct", MaxSessions: 2, Proxy: store.ProxyDirect, Enabled: true}
+	info, err = mgr.Start(ctx, directProf)
+	if err != nil {
+		t.Fatalf("Start direct: %v", err)
+	}
+	if info.AppliedProxy != "" {
+		t.Fatalf("direct AppliedProxy = %q, want empty", info.AppliedProxy)
+	}
+
+	// 3. Custom profile overrides global default proxy.
+	customProf := store.Profile{ID: "p-custom", Name: "Custom", MaxSessions: 2, Proxy: "socks5://10.0.0.5:1080", Enabled: true}
+	info, err = mgr.Start(ctx, customProf)
+	if err != nil {
+		t.Fatalf("Start custom: %v", err)
+	}
+	if info.AppliedProxy != "socks5://10.0.0.5:1080" {
+		t.Fatalf("custom AppliedProxy = %q, want custom proxy", info.AppliedProxy)
+	}
+
+	// 4. Changing global proxy takes effect on restart of inheriting profile.
+	currentDefault.Store("socks5://192.168.1.9:1080")
+	info, err = mgr.Restart(ctx, inheritProf)
+	if err != nil {
+		t.Fatalf("Restart inherit: %v", err)
+	}
+	if info.AppliedProxy != "socks5://192.168.1.9:1080" {
+		t.Fatalf("restarted inherit AppliedProxy = %q, want updated global proxy", info.AppliedProxy)
+	}
+
+	launcher.mu.Lock()
+	specs := append([]LaunchSpec(nil), launcher.specs...)
+	launcher.mu.Unlock()
+	wantSpecs := []string{
+		"http://192.168.1.2:7890",
+		"",
+		"socks5://10.0.0.5:1080",
+		"socks5://192.168.1.9:1080",
+	}
+	if len(specs) != len(wantSpecs) {
+		t.Fatalf("specs count = %d, want %d", len(specs), len(wantSpecs))
+	}
+	for i, want := range wantSpecs {
+		if specs[i].EffectiveProxy != want {
+			t.Errorf("spec[%d].EffectiveProxy = %q, want %q", i, specs[i].EffectiveProxy, want)
+		}
+	}
+}

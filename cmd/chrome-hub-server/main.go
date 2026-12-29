@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -54,6 +55,16 @@ func main() {
 		cfg.DataDir,
 		cfg.SocketDir,
 		logger,
+		runtime.WithDefaultProxyResolver(func(ctx context.Context) string {
+			val, err := db.GetSetting(ctx, store.SettingDefaultProxy)
+			if err == nil {
+				return strings.TrimSpace(val)
+			}
+			if !errors.Is(err, store.ErrNotFound) {
+				logger.Warn("failed to read default_proxy setting", "error", err)
+			}
+			return cfg.DefaultProxy
+		}),
 		runtime.WithOnProfileReset(func(profileID string) {
 			if sessMgr != nil {
 				sessMgr.ResetProfile(profileID)

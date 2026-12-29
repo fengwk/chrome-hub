@@ -48,6 +48,7 @@ type InstanceInfo struct {
 	ChromeUseHome     string
 	SocketDir         string
 	TmpDir            string
+	AppliedProxy      string
 	LastError         string
 }
 
@@ -68,6 +69,7 @@ type ProcessHandle interface {
 // LaunchSpec captures all resolved paths, ports, and arguments for one profile launch.
 type LaunchSpec struct {
 	Profile           store.Profile
+	EffectiveProxy    string
 	CDPPort           int
 	VNCPort           int
 	Display           string
@@ -127,12 +129,13 @@ func ShortSocketDir(baseDir, profileID string) string {
 
 // Manager coordinates lifecycle, auto-restart, and telemetry for all profiles.
 type Manager struct {
-	dataDir      string
-	socketRoot   string
-	launcher     Launcher
-	logger       *slog.Logger
-	onReset      func(profileID string)
-	restartDelay time.Duration
+	dataDir        string
+	socketRoot     string
+	launcher       Launcher
+	logger         *slog.Logger
+	onReset        func(profileID string)
+	defaultProxyFn func(ctx context.Context) string
+	restartDelay   time.Duration
 
 	mu          sync.Mutex
 	instances   map[string]*managedInstance
@@ -167,6 +170,12 @@ func WithRestartDelay(d time.Duration) ManagerOption {
 	return func(m *Manager) { m.restartDelay = d }
 }
 
+// WithDefaultProxyResolver supplies a dynamic resolver for the hub-wide default
+// proxy URL (used by profiles whose Proxy field is empty).
+func WithDefaultProxyResolver(fn func(ctx context.Context) string) ManagerOption {
+	return func(m *Manager) { m.defaultProxyFn = fn }
+}
+
 // NewManager creates a profile runtime Manager.
 func NewManager(dataDir, socketRoot string, logger *slog.Logger, opts ...ManagerOption) *Manager {
 	if logger == nil {
@@ -189,6 +198,12 @@ func NewManager(dataDir, socketRoot string, logger *slog.Logger, opts ...Manager
 
 // Start launches the Chrome/Xvfb process group for p if not already running.
 func (m *Manager) Start(ctx context.Context, p store.Profile) (InstanceInfo, error) {
+	defaultProxy := ""
+	if m.defaultProxyFn != nil {
+		defaultProxy = m.defaultProxyFn(ctx)
+	}
+	effectiveProxy := store.ResolveEffectiveProxy(p.Proxy, defaultProxy)
+
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -206,7 +221,7 @@ func (m *Manager) Start(ctx context.Context, p store.Profile) (InstanceInfo, err
 		}
 	}
 
-	spec, err := m.prepareSpecLocked(p)
+	spec, err := m.prepareSpecLocked(p, effectiveProxy)
 	if err != nil {
 		m.mu.Unlock()
 		return InstanceInfo{}, err
@@ -224,6 +239,7 @@ func (m *Manager) Start(ctx context.Context, p store.Profile) (InstanceInfo, err
 			ChromeUseHome:     spec.ChromeUseHome,
 			SocketDir:         spec.SocketDir,
 			TmpDir:            spec.TmpDir,
+			AppliedProxy:      effectiveProxy,
 		},
 		generation: m.nextGenerationLocked(p.ID),
 	}
@@ -236,6 +252,7 @@ func (m *Manager) Start(ctx context.Context, p store.Profile) (InstanceInfo, err
 		m.mu.Lock()
 		if cur, ok := m.instances[p.ID]; ok && cur.generation == gen {
 			cur.info.Status = StatusError
+			cur.info.AppliedProxy = ""
 			cur.info.LastError = err.Error()
 		}
 		m.mu.Unlock()
@@ -269,6 +286,7 @@ func (m *Manager) Stop(ctx context.Context, profileID string) error {
 	if !ok || inst.handle == nil {
 		if ok {
 			inst.info.Status = StatusStopped
+			inst.info.AppliedProxy = ""
 			inst.info.LastError = ""
 			inst.stopping = true
 		}
@@ -280,6 +298,7 @@ func (m *Manager) Stop(ctx context.Context, profileID string) error {
 	handle := inst.handle
 	inst.handle = nil
 	inst.info.Status = StatusStopped
+	inst.info.AppliedProxy = ""
 	inst.info.LastError = ""
 	m.mu.Unlock()
 
@@ -418,7 +437,7 @@ func (m *Manager) nextGenerationLocked(profileID string) uint64 {
 	return 1
 }
 
-func (m *Manager) prepareSpecLocked(p store.Profile) (LaunchSpec, error) {
+func (m *Manager) prepareSpecLocked(p store.Profile, effectiveProxy string) (LaunchSpec, error) {
 	profileRoot := filepath.Join(m.dataDir, "profiles", p.ID)
 	chromeDir := filepath.Join(profileRoot, "chrome")
 	cuHome := filepath.Join(profileRoot, "cu-home")
@@ -449,6 +468,7 @@ func (m *Manager) prepareSpecLocked(p store.Profile) (LaunchSpec, error) {
 
 	return LaunchSpec{
 		Profile:           p,
+		EffectiveProxy:    effectiveProxy,
 		CDPPort:           cdpPort,
 		VNCPort:           vncPort,
 		Display:           display,
@@ -546,9 +566,13 @@ func (l *OSLauncher) Launch(ctx context.Context, spec LaunchSpec) (ProcessHandle
 		"--window-size=1280,900",
 		"--window-position=0,0",
 	}
-	if spec.Profile.Proxy != "" {
+	proxyServer := strings.TrimSpace(spec.EffectiveProxy)
+	if proxyServer == "" {
+		proxyServer = store.ResolveEffectiveProxy(spec.Profile.Proxy, "")
+	}
+	if proxyServer != "" {
 		chromeArgs = append(chromeArgs,
-			"--proxy-server="+spec.Profile.Proxy,
+			"--proxy-server="+proxyServer,
 			"--proxy-bypass-list=127.0.0.1;localhost",
 		)
 	}

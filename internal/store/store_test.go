@@ -80,6 +80,7 @@ func TestValidateProxy(t *testing.T) {
 		}
 	}
 	bad := []string{
+		"direct",
 		"ftp://proxy:21",
 		"http://proxy",
 		"http://user:pass@proxy:8080",
@@ -89,6 +90,43 @@ func TestValidateProxy(t *testing.T) {
 	for _, p := range bad {
 		if err := ValidateProxy(p); !errors.Is(err, ErrInvalidInput) {
 			t.Errorf("ValidateProxy(%q) expected ErrInvalidInput, got %v", p, err)
+		}
+	}
+}
+
+func TestProfileProxyResolutionAndNormalization(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// "DIRECT" normalizes to canonical "direct" and is accepted on profiles.
+	p, err := st.CreateProfile(ctx, Profile{
+		ID:          "direct-prof",
+		Name:        "Direct",
+		MaxSessions: 2,
+		Proxy:       " DIRECT ",
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("CreateProfile with direct: %v", err)
+	}
+	if p.Proxy != ProxyDirect {
+		t.Fatalf("expected canonical Proxy=%q, got %q", ProxyDirect, p.Proxy)
+	}
+
+	cases := []struct {
+		profile string
+		global  string
+		want    string
+	}{
+		{"", "", ""},
+		{"", "http://127.0.0.1:7890", "http://127.0.0.1:7890"},
+		{"direct", "http://127.0.0.1:7890", ""},
+		{"DIRECT", "http://127.0.0.1:7890", ""},
+		{"socks5://10.0.0.2:1080", "http://127.0.0.1:7890", "socks5://10.0.0.2:1080"},
+	}
+	for _, tc := range cases {
+		if got := ResolveEffectiveProxy(tc.profile, tc.global); got != tc.want {
+			t.Errorf("ResolveEffectiveProxy(%q, %q) = %q, want %q", tc.profile, tc.global, got, tc.want)
 		}
 	}
 }

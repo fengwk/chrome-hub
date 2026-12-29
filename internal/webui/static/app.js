@@ -12,12 +12,12 @@ const state = {
   browsers: [],
   sessions: [],
   keys: [],
+  defaultProxy: "",
   refreshing: false,
   pollTimer: null,
 };
 
 const els = {
-  version: document.getElementById("hub-version"),
   mainNav: document.getElementById("main-nav"),
   logoutBtn: document.getElementById("logout-btn"),
   authGate: document.getElementById("auth-gate"),
@@ -28,17 +28,6 @@ const els = {
   viewProfiles: document.getElementById("view-profiles"),
   viewKeys: document.getElementById("view-keys"),
 };
-
-async function loadHealthz() {
-  try {
-    const info = await api.healthz();
-    if (info && info.version) {
-      els.version.textContent = info.version.startsWith("v") ? info.version : `v${info.version}`;
-    }
-  } catch {
-    // Non-fatal.
-  }
-}
 
 function setAuthedUI(authed) {
   state.authed = authed;
@@ -67,6 +56,7 @@ function renderActiveView() {
     renderProfilesView(els.viewProfiles, {
       browsers: state.browsers,
       sessions: state.sessions,
+      defaultProxy: state.defaultProxy,
       refreshing: state.refreshing,
       onRefresh: refreshAll,
     });
@@ -86,14 +76,16 @@ async function refreshAll({ silent = false } = {}) {
     renderActiveView();
   }
   try {
-    const [bResp, sResp, kResp] = await Promise.all([
+    const [bResp, sResp, kResp, proxyResp] = await Promise.all([
       api.listBrowsers(),
       api.listSessions(),
       api.listKeys(),
+      api.getSetting("default_proxy").catch(() => ({ value: "" })),
     ]);
     state.browsers = (bResp && bResp.browsers) || [];
     state.sessions = (sResp && sResp.sessions) || [];
     state.keys = (kResp && kResp.keys) || [];
+    state.defaultProxy = (proxyResp && typeof proxyResp.value === "string" && proxyResp.value) || "";
   } catch (err) {
     if (err instanceof APIError && (err.status === 401 || err.status === 403)) {
       setStoredAdminKey("");
@@ -165,7 +157,6 @@ els.authForm.addEventListener("submit", async (ev) => {
 });
 
 async function boot() {
-  await loadHealthz();
   const existing = getStoredAdminKey();
   if (!existing) {
     setAuthedUI(false);

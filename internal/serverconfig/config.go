@@ -31,6 +31,7 @@ type Config struct {
 	SocketDir           string
 	AdminKey            string
 	AllowedOrigins      []string
+	DefaultProxy        string
 	DefaultMaxSessions  int
 	SessionIdleTTL      time.Duration
 	MaxOutputBytes      int
@@ -46,6 +47,7 @@ func Load(lookupEnv func(string) string) (Config, error) {
 		DataDir:             envOrDefault(lookupEnv, "CHROME_HUB_DATA_DIR", DefaultDataDir),
 		SocketDir:           envOrDefault(lookupEnv, "CHROME_HUB_SOCKET_DIR", DefaultSocketDir),
 		AdminKey:            strings.TrimSpace(lookupEnv("CHROME_HUB_ADMIN_KEY")),
+		DefaultProxy:        strings.TrimSpace(lookupEnv("CHROME_HUB_DEFAULT_PROXY")),
 		DefaultMaxSessions:  DefaultMaxSessions,
 		SessionIdleTTL:      DefaultSessionIdleTTL,
 		MaxOutputBytes:      DefaultMaxOutputBytes,
@@ -114,6 +116,11 @@ func (c Config) Validate() error {
 	if c.AdminKey == "" {
 		return fmt.Errorf("CHROME_HUB_ADMIN_KEY is required")
 	}
+	if c.DefaultProxy != "" {
+		if err := validateProxyURL(c.DefaultProxy); err != nil {
+			return fmt.Errorf("CHROME_HUB_DEFAULT_PROXY %w", err)
+		}
+	}
 	if c.DefaultMaxSessions < 1 || c.DefaultMaxSessions > maxProfileSessionLimit {
 		return fmt.Errorf("CHROME_HUB_DEFAULT_MAX_SESSIONS must be between 1 and %d, got %d", maxProfileSessionLimit, c.DefaultMaxSessions)
 	}
@@ -162,4 +169,23 @@ func parseAllowedOrigins(raw string) ([]string, error) {
 		origins = append(origins, origin)
 	}
 	return origins, nil
+}
+
+func validateProxyURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid proxy URL: %w", err)
+	}
+	switch u.Scheme {
+	case "http", "https", "socks4", "socks5":
+	default:
+		return fmt.Errorf("scheme must be http, https, socks4, or socks5")
+	}
+	if u.Hostname() == "" || u.Port() == "" {
+		return fmt.Errorf("must include explicit host and port")
+	}
+	if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("must not include credentials, path, query, or fragment")
+	}
+	return nil
 }

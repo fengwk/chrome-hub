@@ -197,20 +197,6 @@ pre,
   color: var(--fg-1);
 }
 
-.brand-version {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--fg-4);
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
-  background: var(--surface-2);
-}
-
-.brand-version:empty {
-  display: none;
-}
-
 .nav-tabs {
   display: inline-flex;
   align-self: stretch;
@@ -598,11 +584,14 @@ pre,
 .badge {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 11px;
+  height: 22px;
+  padding: 0 9px;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
   font-weight: 600;
-  padding: 3px 9px;
+  line-height: 1;
   border-radius: var(--radius-pill);
   border: 1px solid transparent;
   letter-spacing: 0.01em;
@@ -610,7 +599,14 @@ pre,
   flex-shrink: 0;
 }
 
+.badge-label {
+  display: inline-block;
+  line-height: 1;
+  text-box: trim-both cap alphabetic;
+}
+
 .badge-dot {
+  display: block;
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -758,6 +754,46 @@ pre,
   height: 30px;
   padding: 0;
   border-radius: var(--radius-sm);
+}
+
+.btn-proxy {
+  max-width: 260px;
+}
+
+.btn-proxy.is-active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.btn-proxy.is-active:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft-hover);
+  color: var(--accent-2);
+}
+
+.btn-proxy-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.info-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--fg-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.info-note .icon {
+  color: var(--fg-4);
+  margin-top: 2px;
 }
 
 /* Forms & Inputs */
@@ -1117,9 +1153,10 @@ tr:last-child td {
 }
 
 .modal-panel-wide {
-  width: min(96vw, 1680px);
-  height: min(94dvh, 1080px);
-  max-height: 94dvh;
+  width: auto;
+  height: auto;
+  max-width: calc(100vw - 36px);
+  max-height: calc(100dvh - 36px);
 }
 
 .modal-head {
@@ -1213,6 +1250,7 @@ tr:last-child td {
   font-family: var(--font-display);
   font-size: 14px;
   font-weight: 650;
+  line-height: 1.2;
   color: var(--fg-1);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1220,10 +1258,14 @@ tr:last-child td {
 }
 
 .vnc-id-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
   font-family: var(--font-mono);
   font-size: 11px;
+  line-height: 1;
   color: var(--fg-3);
-  padding: 2px 7px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--line);
   background: var(--surface-2);
@@ -1295,11 +1337,17 @@ input[type="text"].vnc-clip-input:focus {
 }
 
 .vnc-stage-wrap {
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 0 0 auto;
   position: relative;
   background: var(--stage-bg);
   overflow: hidden;
+}
+
+.vnc-shell:fullscreen .vnc-stage-wrap {
+  flex: 1 1 auto;
+  width: 100% !important;
+  height: auto !important;
+  min-height: 0;
 }
 
 .vnc-stage {
@@ -1479,8 +1527,7 @@ input[type="text"].vnc-clip-input:focus {
   }
 
   .modal-panel-wide {
-    width: 100%;
-    height: calc(100dvh - 16px);
+    max-width: calc(100vw - 16px);
     max-height: calc(100dvh - 16px);
   }
 }

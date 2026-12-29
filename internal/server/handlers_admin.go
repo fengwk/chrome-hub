@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/fengwk/chrome-hub/internal/auth"
 	"github.com/fengwk/chrome-hub/internal/runtime"
@@ -17,9 +19,11 @@ const maxAdminRequestBodyBytes = 1 << 20 // 1 MiB
 
 type adminBrowserView struct {
 	store.Profile
-	Status    string           `json:"status"`
-	LastError string           `json:"lastError,omitempty"`
-	Load      wire.BrowserLoad `json:"load"`
+	EffectiveProxy string           `json:"effectiveProxy"`
+	AppliedProxy   string           `json:"appliedProxy"`
+	Status         string           `json:"status"`
+	LastError      string           `json:"lastError,omitempty"`
+	Load           wire.BrowserLoad `json:"load"`
 }
 
 type createBrowserRequest struct {
@@ -70,9 +74,10 @@ func (s *Server) handleAdminListBrowsers(w http.ResponseWriter, r *http.Request)
 		writeStoreError(w, err)
 		return
 	}
+	defaultProxy := s.resolveDefaultProxy(r.Context())
 	out := make([]adminBrowserView, 0, len(profiles))
 	for _, p := range profiles {
-		out = append(out, s.buildAdminBrowserView(r, p))
+		out = append(out, s.buildAdminBrowserView(r, p, defaultProxy))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":  true,
@@ -97,7 +102,7 @@ func (s *Server) handleAdminGetBrowser(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
-		"browser": s.buildAdminBrowserView(r, p),
+		"browser": s.buildAdminBrowserView(r, p, s.resolveDefaultProxy(r.Context())),
 	})
 }
 
@@ -142,7 +147,7 @@ func (s *Server) handleAdminCreateBrowser(w http.ResponseWriter, r *http.Request
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"success": true,
-		"browser": s.buildAdminBrowserView(r, created),
+		"browser": s.buildAdminBrowserView(r, created, s.resolveDefaultProxy(r.Context())),
 	})
 }
 
@@ -192,7 +197,7 @@ func (s *Server) handleAdminUpdateBrowser(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
-		"browser": s.buildAdminBrowserView(r, updated),
+		"browser": s.buildAdminBrowserView(r, updated, s.resolveDefaultProxy(r.Context())),
 	})
 }
 
@@ -244,7 +249,7 @@ func (s *Server) handleAdminStartBrowser(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
-		"browser": s.buildAdminBrowserView(r, p),
+		"browser": s.buildAdminBrowserView(r, p, s.resolveDefaultProxy(r.Context())),
 	})
 }
 
@@ -269,7 +274,7 @@ func (s *Server) handleAdminStopBrowser(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
-		"browser": s.buildAdminBrowserView(r, p),
+		"browser": s.buildAdminBrowserView(r, p, s.resolveDefaultProxy(r.Context())),
 	})
 }
 
@@ -294,7 +299,7 @@ func (s *Server) handleAdminRestartBrowser(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
-		"browser": s.buildAdminBrowserView(r, p),
+		"browser": s.buildAdminBrowserView(r, p, s.resolveDefaultProxy(r.Context())),
 	})
 }
 
@@ -462,6 +467,14 @@ func (s *Server) handleAdminGetSetting(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	val, err := s.deps.Store.GetSetting(r.Context(), key)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) && key == store.SettingDefaultProxy {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"success": true,
+				"key":     key,
+				"value":   s.cfg.DefaultProxy,
+			})
+			return
+		}
 		writeStoreError(w, err)
 		return
 	}
@@ -482,25 +495,46 @@ func (s *Server) handleAdminPutSetting(w http.ResponseWriter, r *http.Request) {
 	if !decodeStrictJSON(w, r, maxAdminRequestBodyBytes, &req) {
 		return
 	}
-	if err := s.deps.Store.SetSetting(r.Context(), key, req.Value); err != nil {
+	val := req.Value
+	if key == store.SettingDefaultProxy {
+		val = strings.TrimSpace(val)
+		if err := store.ValidateProxy(val); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+	}
+	if err := s.deps.Store.SetSetting(r.Context(), key, val); err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"key":     key,
-		"value":   req.Value,
+		"value":   val,
 	})
 }
 
-func (s *Server) buildAdminBrowserView(r *http.Request, p store.Profile) adminBrowserView {
+func (s *Server) resolveDefaultProxy(ctx context.Context) string {
+	if s.deps.Store != nil {
+		if val, err := s.deps.Store.GetSetting(ctx, store.SettingDefaultProxy); err == nil {
+			return strings.TrimSpace(val)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			s.logger.Warn("failed to read default_proxy setting", "error", err)
+		}
+	}
+	return s.cfg.DefaultProxy
+}
+
+func (s *Server) buildAdminBrowserView(r *http.Request, p store.Profile, defaultProxy string) adminBrowserView {
 	status := runtime.StatusStopped
 	lastErr := ""
+	appliedProxy := ""
 	var metrics runtime.Metrics
 	if s.deps.Runtime != nil {
 		info := s.deps.Runtime.Status(p.ID)
 		status = info.Status
 		lastErr = info.LastError
+		appliedProxy = info.AppliedProxy
 		if status == runtime.StatusRunning {
 			metrics = s.deps.Runtime.SampleMetrics(r.Context(), p.ID)
 		}
@@ -513,9 +547,11 @@ func (s *Server) buildAdminBrowserView(r *http.Request, p store.Profile) adminBr
 		p.Tags = []string{}
 	}
 	return adminBrowserView{
-		Profile:   p,
-		Status:    status,
-		LastError: lastErr,
+		Profile:        p,
+		EffectiveProxy: store.ResolveEffectiveProxy(p.Proxy, defaultProxy),
+		AppliedProxy:   appliedProxy,
+		Status:         status,
+		LastError:      lastErr,
 		Load: wire.BrowserLoad{
 			Sessions:    activeSessions,
 			MaxSessions: p.MaxSessions,

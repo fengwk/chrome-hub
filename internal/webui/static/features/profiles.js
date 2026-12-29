@@ -8,6 +8,38 @@ import { openVNCViewer } from "./vnc.js";
 // Per-profile in-flight action map so UI keeps unmistakable feedback across re-renders.
 const busyProfiles = new Map();
 
+const PROXY_DIRECT = "direct";
+
+function proxyModeOf(proxy) {
+  if (!proxy) return "inherit";
+  if (proxy.toLowerCase() === PROXY_DIRECT) return "direct";
+  return "custom";
+}
+
+function resolveEffectiveProxy(profileProxy, defaultProxy) {
+  const mode = proxyModeOf(profileProxy);
+  if (mode === "direct") return "";
+  if (mode === "custom") return profileProxy.trim();
+  return (defaultProxy || "").trim();
+}
+
+function formatProxyMeta(p, defaultProxy) {
+  const mode = proxyModeOf(p.proxy);
+  const effective = typeof p.effectiveProxy === "string"
+    ? p.effectiveProxy
+    : resolveEffectiveProxy(p.proxy, defaultProxy);
+  if (mode === "direct") {
+    return { text: "强制直连", title: "强制直连（忽略全局代理）" };
+  }
+  if (mode === "custom") {
+    return { text: p.proxy, title: `独立代理：${p.proxy}` };
+  }
+  if (effective) {
+    return { text: `全局 · ${effective}`, title: `跟随全局代理：${effective}` };
+  }
+  return { text: "全局 · 直连", title: "跟随全局代理（当前全局未设置，直连）" };
+}
+
 const BUSY_LABELS = {
   restarting: "重启中...",
   starting: "启动中...",
@@ -33,7 +65,10 @@ function makeBadge(label, tone) {
   span.className = `badge badge-${tone}`;
   const dot = document.createElement("span");
   dot.className = "badge-dot";
-  span.append(dot, document.createTextNode(label));
+  const text = document.createElement("span");
+  text.className = "badge-label";
+  text.textContent = label;
+  span.append(dot, text);
   return span;
 }
 
@@ -77,7 +112,131 @@ function makeButton(label, cls, onClick, { disabled = false, icon = "", loading 
   return btn;
 }
 
-function openProfileFormModal(existing, onSaved) {
+function openGlobalProxyModal({ defaultProxy = "", browsers = [], onSaved }) {
+  const inheriting = browsers.filter((b) => proxyModeOf(b.proxy) === "inherit");
+  const runningInheriting = inheriting.filter((b) => b.status === "running");
+
+  let saveBtn = null;
+  let saveRestartBtn = null;
+  let proxyInput = null;
+  let errBox = null;
+  let submitting = false;
+
+  const submit = async (restartRunning) => {
+    if (submitting) return;
+    submitting = true;
+    errBox.classList.add("hidden");
+
+    const nextProxy = proxyInput.value.trim();
+    const setBusy = (busy) => {
+      if (saveBtn) saveBtn.disabled = busy;
+      if (saveRestartBtn) saveRestartBtn.disabled = busy;
+      proxyInput.disabled = busy;
+    };
+    setBusy(true);
+    const activeBtn = restartRunning && saveRestartBtn ? saveRestartBtn : saveBtn;
+    if (activeBtn) {
+      activeBtn.replaceChildren(
+        createSpinner(),
+        document.createTextNode(restartRunning ? "保存并重启中..." : "保存中..."),
+      );
+    }
+
+    try {
+      await api.putSetting("default_proxy", nextProxy);
+      if (restartRunning && runningInheriting.length > 0) {
+        const results = await Promise.allSettled(
+          runningInheriting.map((b) => api.restartBrowser(b.id)),
+        );
+        const failed = results
+          .map((r, i) => (r.status === "rejected" ? `${runningInheriting[i].id}: ${r.reason?.message || r.reason}` : null))
+          .filter(Boolean);
+        if (failed.length > 0) {
+          showToast(`全局代理已保存，部分实例重启失败：${failed.join("；")}`, "warn");
+        } else {
+          showToast(
+            nextProxy
+              ? `全局代理已更新为 ${nextProxy}，已重启 ${runningInheriting.length} 个实例`
+              : `已清空全局代理，已重启 ${runningInheriting.length} 个实例`,
+            "ok",
+          );
+        }
+      } else {
+        showToast(
+          nextProxy
+            ? `全局代理已更新为 ${nextProxy}${runningInheriting.length > 0 ? "（运行中实例重启后生效）" : ""}`
+            : `已清空全局代理（默认直连）${runningInheriting.length > 0 ? "（运行中实例重启后生效）" : ""}`,
+          "ok",
+        );
+      }
+      closeModal();
+      await onSaved({ silent: true });
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+      submitting = false;
+      setBusy(false);
+      if (saveBtn) saveBtn.textContent = runningInheriting.length > 0 ? "仅保存" : "保存";
+      if (saveRestartBtn) saveRestartBtn.textContent = `保存并重启 (${runningInheriting.length})`;
+    }
+  };
+
+  openModal({
+    title: "全局默认代理",
+    renderBody: (body) => {
+      const form = document.createElement("form");
+      form.id = "global-proxy-form";
+      form.className = "form-stack";
+
+      const field = buildField("全局代理地址（留空表示默认直连）", "defaultProxy", {
+        value: defaultProxy,
+        placeholder: "http://127.0.0.1:7890 或 socks5://127.0.0.1:1080",
+        mono: true,
+        hint: "支持 http / https / socks4 / socks5，不含用户名密码与路径",
+      });
+      proxyInput = field.input;
+
+      const note = document.createElement("div");
+      note.className = "info-note";
+      note.appendChild(createIcon("info", "icon icon-sm"));
+      const noteText = document.createElement("div");
+      if (inheriting.length === 0) {
+        noteText.textContent = "所有设为「跟随全局代理」的 Profile 在启动或重启时都会使用此代理；设为「独立代理」或「强制直连」的 Profile 不受影响。";
+      } else {
+        noteText.textContent = `当前共有 ${inheriting.length} 个 Profile 跟随全局代理（其中 ${runningInheriting.length} 个正在运行）。修改代理后，运行中的 Chrome 需重启才会应用新代理。`;
+      }
+      note.appendChild(noteText);
+
+      errBox = document.createElement("div");
+      errBox.className = "profile-error hidden";
+
+      form.append(field.wrap, note, errBox);
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        submit(false);
+      });
+      body.appendChild(form);
+    },
+    renderFooter: (foot) => {
+      foot.appendChild(makeButton("取消", "btn", closeModal));
+      if (runningInheriting.length > 0) {
+        saveBtn = makeButton("仅保存", "btn", () => submit(false));
+        saveRestartBtn = makeButton(
+          `保存并重启 (${runningInheriting.length})`,
+          "btn btn-primary",
+          () => submit(true),
+          { title: `保存全局代理并立即重启 ${runningInheriting.length} 个跟随全局代理的运行中 Profile` },
+        );
+        foot.append(saveBtn, saveRestartBtn);
+      } else {
+        saveBtn = makeButton("保存", "btn btn-primary", () => submit(false));
+        foot.appendChild(saveBtn);
+      }
+    },
+  });
+}
+
+function openProfileFormModal(existing, { defaultProxy = "", onSaved }) {
   const isEdit = Boolean(existing);
   let submitBtn = null;
 
@@ -124,13 +283,29 @@ function openProfileFormModal(existing, onSaved) {
       tagsHint.textContent = "按 Enter / 逗号添加，Backspace 删除最后一个；可通过 chrome-hub-cli browsers --tag 筛选";
       tagsWrap.append(tagsLabel, tagInput.element, tagsHint);
 
+      const initialProxyMode = existing ? proxyModeOf(existing.proxy) : "inherit";
       const row2 = document.createElement("div");
       row2.className = "form-row";
-      const proxyField = buildField("代理地址（可选，修改后需重启生效）", "proxy", {
-        value: existing ? existing.proxy : "",
-        placeholder: "http://127.0.0.1:7890 或 socks5://127.0.0.1:1080",
-        mono: true,
-      });
+
+      const proxyModeWrap = document.createElement("div");
+      proxyModeWrap.className = "field";
+      const proxyModeLabel = document.createElement("label");
+      proxyModeLabel.textContent = "代理策略（修改后需重启生效）";
+      const proxyModeSelect = document.createElement("select");
+      proxyModeSelect.name = "proxyMode";
+      for (const opt of [
+        { value: "inherit", text: `跟随全局代理（当前：${defaultProxy || "直连"}）` },
+        { value: "custom", text: "自定义独立代理" },
+        { value: "direct", text: "强制直连（忽略全局代理）" },
+      ]) {
+        const el = document.createElement("option");
+        el.value = opt.value;
+        el.textContent = opt.text;
+        proxyModeSelect.appendChild(el);
+      }
+      proxyModeSelect.value = initialProxyMode;
+      proxyModeWrap.append(proxyModeLabel, proxyModeSelect);
+
       const maxSessField = buildField("最大并发 Session", "maxSessions", {
         type: "number",
         value: existing ? String(existing.maxSessions) : "4",
@@ -139,7 +314,21 @@ function openProfileFormModal(existing, onSaved) {
         required: true,
         mono: true,
       });
-      row2.append(proxyField.wrap, maxSessField.wrap);
+      row2.append(proxyModeWrap, maxSessField.wrap);
+
+      const proxyField = buildField("自定义代理地址", "proxy", {
+        value: initialProxyMode === "custom" && existing ? existing.proxy : "",
+        placeholder: "http://127.0.0.1:7890 或 socks5://127.0.0.1:1080",
+        mono: true,
+        hint: "支持 http / https / socks4 / socks5，不含用户名密码与路径",
+      });
+      const syncProxyFieldVisibility = () => {
+        const isCustom = proxyModeSelect.value === "custom";
+        proxyField.wrap.classList.toggle("hidden", !isCustom);
+        proxyField.input.required = isCustom;
+      };
+      proxyModeSelect.addEventListener("change", syncProxyFieldVisibility);
+      syncProxyFieldVisibility();
 
       const enabledRow = document.createElement("label");
       enabledRow.className = "checkbox-row";
@@ -162,7 +351,7 @@ function openProfileFormModal(existing, onSaved) {
       const errBox = document.createElement("div");
       errBox.className = "profile-error hidden";
 
-      form.append(row1, descField.wrap, tagsWrap, row2, enabledRow);
+      form.append(row1, descField.wrap, tagsWrap, row2, proxyField.wrap, enabledRow);
       if (!isEdit) form.append(startRow);
       form.append(errBox);
 
@@ -173,12 +362,23 @@ function openProfileFormModal(existing, onSaved) {
         const idVal = idField.input.value.trim();
         const nameVal = nameField.input.value.trim() || idVal;
         const maxSessions = parseInt(maxSessField.input.value, 10) || 4;
+        const mode = proxyModeSelect.value;
+        const proxyVal = mode === "direct"
+          ? PROXY_DIRECT
+          : mode === "custom"
+            ? proxyField.input.value.trim()
+            : "";
+        if (mode === "custom" && !proxyVal) {
+          errBox.textContent = "请填写自定义代理地址，或切换为「跟随全局代理」/「强制直连」";
+          errBox.classList.remove("hidden");
+          return;
+        }
         const payload = {
           name: nameVal,
           description: descField.input.value.trim(),
           tags: tagInput.getValues(),
           maxSessions,
-          proxy: proxyField.input.value.trim(),
+          proxy: proxyVal,
           enabled: enabledCb.checked,
         };
 
@@ -193,7 +393,17 @@ function openProfileFormModal(existing, onSaved) {
         try {
           if (isEdit) {
             await api.updateBrowser(existing.id, payload);
-            showToast(`已更新 Profile ${existing.id}`, "ok");
+            const prevEff = typeof existing.effectiveProxy === "string"
+              ? existing.effectiveProxy
+              : resolveEffectiveProxy(existing.proxy, defaultProxy);
+            const nextEff = resolveEffectiveProxy(proxyVal, defaultProxy);
+            const needsRestart = existing.status === "running" && prevEff !== nextEff;
+            showToast(
+              needsRestart
+                ? `已更新 Profile ${existing.id}（代理变更需重启实例生效）`
+                : `已更新 Profile ${existing.id}`,
+              "ok",
+            );
           } else {
             await api.createBrowser({
               id: idVal,
@@ -265,7 +475,7 @@ function buildTextareaField(labelText, name, opts = {}) {
   return { wrap, input };
 }
 
-export function renderProfilesView(container, { browsers, sessions, refreshing = false, onRefresh }) {
+export function renderProfilesView(container, { browsers, sessions, defaultProxy = "", refreshing = false, onRefresh }) {
   container.innerHTML = "";
 
   const header = document.createElement("div");
@@ -282,12 +492,25 @@ export function renderProfilesView(container, { browsers, sessions, refreshing =
 
   const actions = document.createElement("div");
   actions.className = "action-group";
+
+  const proxyBtn = document.createElement("button");
+  proxyBtn.type = "button";
+  proxyBtn.className = defaultProxy ? "btn btn-proxy is-active" : "btn btn-proxy";
+  proxyBtn.title = defaultProxy ? `全局默认代理：${defaultProxy}（点击配置）` : "配置全局默认代理";
+  proxyBtn.appendChild(createIcon("globe", "icon icon-sm"));
+  const proxyBtnLabel = document.createElement("span");
+  proxyBtnLabel.className = "btn-proxy-label";
+  proxyBtnLabel.textContent = defaultProxy ? `全局代理 · ${defaultProxy}` : "全局代理";
+  proxyBtn.appendChild(proxyBtnLabel);
+  proxyBtn.addEventListener("click", () => openGlobalProxyModal({ defaultProxy, browsers, onSaved: onRefresh }));
+
   actions.append(
+    proxyBtn,
     makeButton(refreshing ? "刷新中..." : "刷新", "btn", () => onRefresh(), {
       icon: "refresh",
       loading: refreshing,
     }),
-    makeButton("新建 Profile", "btn btn-primary", () => openProfileFormModal(null, onRefresh), {
+    makeButton("新建 Profile", "btn btn-primary", () => openProfileFormModal(null, { defaultProxy, onSaved: onRefresh }), {
       icon: "plus",
     }),
   );
@@ -319,7 +542,7 @@ export function renderProfilesView(container, { browsers, sessions, refreshing =
     const grid = document.createElement("div");
     grid.className = "profile-grid";
     for (const p of browsers) {
-      grid.appendChild(renderProfileCard(p, { browsers, sessions, refreshing, onRefresh, container }));
+      grid.appendChild(renderProfileCard(p, { browsers, sessions, defaultProxy, refreshing, onRefresh, container }));
     }
     container.appendChild(grid);
   }
@@ -475,20 +698,33 @@ function renderProfileCard(p, ctx) {
   const meta = document.createElement("div");
   meta.className = "profile-meta";
 
+  const proxyInfo = formatProxyMeta(p, ctx.defaultProxy);
   const proxyItem = document.createElement("span");
   proxyItem.className = "meta-item";
-  proxyItem.title = p.proxy || "直连";
+  proxyItem.title = proxyInfo.title;
   proxyItem.append(createIcon("globe", "icon icon-sm"));
   const proxyText = document.createElement("span");
   proxyText.className = "meta-item-text";
-  proxyText.textContent = p.proxy || "直连";
+  proxyText.textContent = proxyInfo.text;
   proxyItem.appendChild(proxyText);
 
   meta.appendChild(proxyItem);
+  const isRunning = p.status === "running";
+  const effectiveProxy = typeof p.effectiveProxy === "string"
+    ? p.effectiveProxy
+    : resolveEffectiveProxy(p.proxy, ctx.defaultProxy);
+  if (isRunning && typeof p.appliedProxy === "string" && p.appliedProxy !== effectiveProxy) {
+    const pendingBadge = makeBadge("代理待重启", "warn");
+    pendingBadge.title = `当前运行实例使用：${p.appliedProxy || "直连"}；重启后切换为：${effectiveProxy || "直连"}`;
+    meta.appendChild(pendingBadge);
+  }
   if (!p.enabled) {
     const autoBadge = document.createElement("span");
     autoBadge.className = "badge badge-muted";
-    autoBadge.textContent = "手动启动";
+    const autoLabel = document.createElement("span");
+    autoLabel.className = "badge-label";
+    autoLabel.textContent = "手动启动";
+    autoBadge.appendChild(autoLabel);
     meta.appendChild(autoBadge);
   }
   card.appendChild(meta);
@@ -500,7 +736,6 @@ function renderProfileCard(p, ctx) {
     card.appendChild(errEl);
   }
 
-  const isRunning = p.status === "running";
   const actions = document.createElement("div");
   actions.className = "profile-actions";
 
@@ -544,7 +779,7 @@ function renderProfileCard(p, ctx) {
   endGroup.className = "profile-actions-end";
 
   endGroup.appendChild(
-    makeButton("", "btn btn-ghost btn-icon", () => openProfileFormModal(p, onRefresh), {
+    makeButton("", "btn btn-ghost btn-icon", () => openProfileFormModal(p, { defaultProxy: ctx.defaultProxy, onSaved: onRefresh }), {
       icon: "edit",
       disabled: isBusy,
       title: "编辑 Profile",

@@ -29,6 +29,9 @@ const (
 	KeyScopeGlobal  = "global"
 	KeyScopeProfile = "profile"
 
+	SettingDefaultProxy = "default_proxy"
+	ProxyDirect         = "direct"
+
 	minProfileSessions = 1
 	maxProfileSessions = 32
 )
@@ -161,7 +164,7 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// ValidateProxy verifies a profile proxy URL (empty means direct).
+// ValidateProxy verifies a proxy URL (empty means none/direct).
 // Only explicit scheme://host:port without credentials, path, query or fragment is allowed.
 func ValidateProxy(raw string) error {
 	if raw == "" {
@@ -185,6 +188,29 @@ func ValidateProxy(raw string) error {
 	return nil
 }
 
+// ValidateProfileProxy verifies a profile's proxy setting:
+// empty ("") inherits the global default proxy, "direct" forces direct connection
+// bypassing the global proxy, and any other value must be a valid proxy URL.
+func ValidateProfileProxy(raw string) error {
+	if raw == "" || strings.EqualFold(raw, ProxyDirect) {
+		return nil
+	}
+	return ValidateProxy(raw)
+}
+
+// ResolveEffectiveProxy resolves the actual Chrome --proxy-server URL for a
+// profile given the current global defaultProxy. An empty result means direct.
+func ResolveEffectiveProxy(profileProxy, defaultProxy string) string {
+	p := strings.TrimSpace(profileProxy)
+	if strings.EqualFold(p, ProxyDirect) {
+		return ""
+	}
+	if p != "" {
+		return p
+	}
+	return strings.TrimSpace(defaultProxy)
+}
+
 // ValidateProfile checks all Profile fields and normalizes Tags.
 func ValidateProfile(p *Profile) error {
 	if err := wire.ValidateIdentifier("profile id", p.ID); err != nil {
@@ -196,7 +222,10 @@ func ValidateProfile(p *Profile) error {
 	}
 	p.Description = strings.TrimSpace(p.Description)
 	p.Proxy = strings.TrimSpace(p.Proxy)
-	if err := ValidateProxy(p.Proxy); err != nil {
+	if strings.EqualFold(p.Proxy, ProxyDirect) {
+		p.Proxy = ProxyDirect
+	}
+	if err := ValidateProfileProxy(p.Proxy); err != nil {
 		return err
 	}
 	if p.MaxSessions < minProfileSessions || p.MaxSessions > maxProfileSessions {

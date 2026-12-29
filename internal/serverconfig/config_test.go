@@ -34,6 +34,7 @@ func TestLoadCustomValues(t *testing.T) {
 		"CHROME_HUB_ADMIN_KEY":            "secret-admin",
 		"CHROME_HUB_LISTEN_ADDR":          "0.0.0.0:9090",
 		"CHROME_HUB_ALLOWED_ORIGINS":      "https://hub.example.com, http://127.0.0.1:5173",
+		"CHROME_HUB_DEFAULT_PROXY":        "http://192.168.1.2:7890",
 		"CHROME_HUB_DEFAULT_MAX_SESSIONS": "2",
 		"CHROME_HUB_SESSION_IDLE_TTL":     "15m",
 		"CHROME_HUB_LOG_LEVEL":            "DEBUG",
@@ -53,6 +54,9 @@ func TestLoadCustomValues(t *testing.T) {
 	if cfg.LogLevel != "debug" {
 		t.Errorf("unexpected LogLevel: %q", cfg.LogLevel)
 	}
+	if cfg.DefaultProxy != "http://192.168.1.2:7890" {
+		t.Errorf("unexpected DefaultProxy: %q", cfg.DefaultProxy)
+	}
 }
 
 func TestLoadValidationErrors(t *testing.T) {
@@ -67,6 +71,9 @@ func TestLoadValidationErrors(t *testing.T) {
 		{"max sessions zero", map[string]string{"CHROME_HUB_ADMIN_KEY": "k", "CHROME_HUB_DEFAULT_MAX_SESSIONS": "0"}},
 		{"ttl too small", map[string]string{"CHROME_HUB_ADMIN_KEY": "k", "CHROME_HUB_SESSION_IDLE_TTL": "1s"}},
 		{"invalid log level", map[string]string{"CHROME_HUB_ADMIN_KEY": "k", "CHROME_HUB_LOG_LEVEL": "trace"}},
+		{"invalid default proxy scheme", map[string]string{"CHROME_HUB_ADMIN_KEY": "k", "CHROME_HUB_DEFAULT_PROXY": "ftp://proxy:21"}},
+		{"default proxy missing port", map[string]string{"CHROME_HUB_ADMIN_KEY": "k", "CHROME_HUB_DEFAULT_PROXY": "http://proxy"}},
+		{"default proxy with credentials", map[string]string{"CHROME_HUB_ADMIN_KEY": "k", "CHROME_HUB_DEFAULT_PROXY": "http://u:p@proxy:8080"}},
 	}
 
 	for _, tc := range cases {
