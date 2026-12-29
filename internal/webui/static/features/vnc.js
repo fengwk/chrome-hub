@@ -12,8 +12,8 @@ function setBtnContent(btn, iconOrSpinner, label) {
   if (label) btn.appendChild(document.createTextNode(label));
 }
 
-const DEFAULT_VNC_WIDTH = 1280;
-const DEFAULT_VNC_HEIGHT = 900;
+const DEFAULT_VNC_WIDTH = 1920;
+const DEFAULT_VNC_HEIGHT = 1080;
 
 export function openVNCViewer(profile, { onRefresh } = {}) {
   let rfb = null;
@@ -154,6 +154,10 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
       right.append(restartBtn, reconnectBtn, clipGroup, fsBtn, divider, closeBtn);
       topbar.append(left, right);
 
+      const fsHotzone = document.createElement("div");
+      fsHotzone.className = "vnc-fs-hotzone";
+      fsHotzone.setAttribute("aria-hidden", "true");
+
       const stageWrap = document.createElement("div");
       stageWrap.className = "vnc-stage-wrap";
 
@@ -164,12 +168,91 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
       overlay.className = "vnc-overlay hidden";
 
       stageWrap.append(stage, overlay);
-      shell.append(topbar, stageWrap);
+      shell.append(fsHotzone, topbar, stageWrap);
       container.appendChild(shell);
+
+      let hideBarTimer = null;
+      let pointerInTopbar = false;
+
+      const isFullscreen = () => document.fullscreenElement === shell;
+      const shouldPinTopbar = () =>
+        pointerInTopbar ||
+        topbar.contains(document.activeElement) ||
+        connecting ||
+        restarting ||
+        !rfb;
+
+      const clearHideTimer = () => {
+        if (hideBarTimer) {
+          window.clearTimeout(hideBarTimer);
+          hideBarTimer = null;
+        }
+      };
+
+      const scheduleHideTopbar = (delayMs = 550) => {
+        clearHideTimer();
+        if (!isFullscreen() || shouldPinTopbar()) return;
+        hideBarTimer = window.setTimeout(() => {
+          hideBarTimer = null;
+          if (isFullscreen() && !shouldPinTopbar()) {
+            shell.classList.remove("is-topbar-visible");
+          }
+        }, delayMs);
+      };
+
+      const revealTopbar = (autoHideDelayMs = 0) => {
+        if (!isFullscreen()) return;
+        clearHideTimer();
+        shell.classList.add("is-topbar-visible");
+        if (autoHideDelayMs > 0) {
+          scheduleHideTopbar(autoHideDelayMs);
+        }
+      };
+
+      const syncFullscreenChrome = () => {
+        const fs = isFullscreen();
+        fsBtn.title = fs ? "退出全屏" : "全屏";
+        fsBtn.setAttribute("aria-label", fs ? "退出全屏" : "全屏");
+        fsBtn.replaceChildren(createIcon(fs ? "minimize" : "maximize", "icon"));
+        clearHideTimer();
+        if (fs) {
+          revealTopbar(1600);
+        } else {
+          pointerInTopbar = false;
+          shell.classList.remove("is-topbar-visible");
+        }
+      };
+
+      const onHotzoneEnter = () => revealTopbar();
+      const onTopbarEnter = () => {
+        pointerInTopbar = true;
+        revealTopbar();
+      };
+      const onTopbarLeave = () => {
+        pointerInTopbar = false;
+        scheduleHideTopbar(550);
+      };
+      const onTopbarFocusIn = () => revealTopbar();
+      const onTopbarFocusOut = () => scheduleHideTopbar(550);
+      const onShellMouseMove = (ev) => {
+        if (!isFullscreen()) return;
+        if (ev.clientY <= 4) {
+          revealTopbar();
+        } else if (shell.classList.contains("is-topbar-visible") && ev.clientY > (topbar.offsetHeight || 52) + 24 && !shouldPinTopbar()) {
+          scheduleHideTopbar(450);
+        }
+      };
+
+      fsHotzone.addEventListener("mouseenter", onHotzoneEnter);
+      topbar.addEventListener("mouseenter", onTopbarEnter);
+      topbar.addEventListener("mouseleave", onTopbarLeave);
+      topbar.addEventListener("focusin", onTopbarFocusIn);
+      topbar.addEventListener("focusout", onTopbarFocusOut);
+      shell.addEventListener("mousemove", onShellMouseMove);
 
       const syncStageSize = () => {
         if (closed) return;
-        if (document.fullscreenElement === shell) {
+        if (isFullscreen()) {
           stageWrap.style.width = "";
           stageWrap.style.height = "";
           return;
@@ -202,6 +285,11 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
         }
       };
 
+      const onFullscreenChange = () => {
+        syncFullscreenChrome();
+        syncStageSize();
+      };
+
       const syncCanvasDimensions = () => {
         const canvas = stage.querySelector("canvas");
         if (!canvas || !canvas.width || !canvas.height) return;
@@ -221,11 +309,18 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
       });
 
       window.addEventListener("resize", syncStageSize);
-      document.addEventListener("fullscreenchange", syncStageSize);
+      document.addEventListener("fullscreenchange", onFullscreenChange);
       cleanupListeners = () => {
+        clearHideTimer();
         canvasObserver.disconnect();
+        fsHotzone.removeEventListener("mouseenter", onHotzoneEnter);
+        topbar.removeEventListener("mouseenter", onTopbarEnter);
+        topbar.removeEventListener("mouseleave", onTopbarLeave);
+        topbar.removeEventListener("focusin", onTopbarFocusIn);
+        topbar.removeEventListener("focusout", onTopbarFocusOut);
+        shell.removeEventListener("mousemove", onShellMouseMove);
         window.removeEventListener("resize", syncStageSize);
-        document.removeEventListener("fullscreenchange", syncStageSize);
+        document.removeEventListener("fullscreenchange", onFullscreenChange);
       };
 
       syncStageSize();
@@ -270,6 +365,13 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
         restartBtn.disabled = busy;
         reconnectBtn.disabled = busy;
         clipSendBtn.disabled = restarting || !rfb;
+        if (isFullscreen()) {
+          if (shouldPinTopbar()) {
+            revealTopbar();
+          } else {
+            scheduleHideTopbar(900);
+          }
+        }
       };
 
       fsBtn.addEventListener("click", () => {

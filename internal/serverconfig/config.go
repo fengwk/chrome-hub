@@ -12,11 +12,17 @@ const (
 	DefaultListenAddr              = "127.0.0.1:8080"
 	DefaultDataDir                 = "./data"
 	DefaultSocketDir               = "/run/chrome-hub"
+	DefaultScreenWidth             = 1920
+	DefaultScreenHeight            = 1080
 	DefaultMaxSessions             = 4
 	DefaultSessionIdleTTL          = 30 * time.Minute
 	DefaultMaxOutputBytes          = 8 * 1024 * 1024 // 8 MiB
 	DefaultSessionQuotaBytes       = int64(2) * 1024 * 1024 * 1024
 	DefaultLogLevel                = "info"
+	minScreenWidth                 = 800
+	maxScreenWidth                 = 3840
+	minScreenHeight                = 600
+	maxScreenHeight                = 2160
 	minMaxOutputBytes              = 64 * 1024
 	maxMaxOutputBytes              = 64 * 1024 * 1024
 	maxProfileSessionLimit         = 32
@@ -32,6 +38,8 @@ type Config struct {
 	AdminKey            string
 	AllowedOrigins      []string
 	DefaultProxy        string
+	ScreenWidth         int
+	ScreenHeight        int
 	DefaultMaxSessions  int
 	SessionIdleTTL      time.Duration
 	MaxOutputBytes      int
@@ -48,6 +56,8 @@ func Load(lookupEnv func(string) string) (Config, error) {
 		SocketDir:           envOrDefault(lookupEnv, "CHROME_HUB_SOCKET_DIR", DefaultSocketDir),
 		AdminKey:            strings.TrimSpace(lookupEnv("CHROME_HUB_ADMIN_KEY")),
 		DefaultProxy:        strings.TrimSpace(lookupEnv("CHROME_HUB_DEFAULT_PROXY")),
+		ScreenWidth:         DefaultScreenWidth,
+		ScreenHeight:        DefaultScreenHeight,
 		DefaultMaxSessions:  DefaultMaxSessions,
 		SessionIdleTTL:      DefaultSessionIdleTTL,
 		MaxOutputBytes:      DefaultMaxOutputBytes,
@@ -62,6 +72,15 @@ func Load(lookupEnv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 		cfg.AllowedOrigins = origins
+	}
+
+	if raw := strings.TrimSpace(lookupEnv("CHROME_HUB_SCREEN_SIZE")); raw != "" {
+		w, h, err := parseScreenSize(raw)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.ScreenWidth = w
+		cfg.ScreenHeight = h
 	}
 
 	if raw := strings.TrimSpace(lookupEnv("CHROME_HUB_DEFAULT_MAX_SESSIONS")); raw != "" {
@@ -120,6 +139,10 @@ func (c Config) Validate() error {
 		if err := validateProxyURL(c.DefaultProxy); err != nil {
 			return fmt.Errorf("CHROME_HUB_DEFAULT_PROXY %w", err)
 		}
+	}
+	if c.ScreenWidth < minScreenWidth || c.ScreenWidth > maxScreenWidth || c.ScreenHeight < minScreenHeight || c.ScreenHeight > maxScreenHeight {
+		return fmt.Errorf("CHROME_HUB_SCREEN_SIZE must be within %dx%d..%dx%d, got %dx%d",
+			minScreenWidth, minScreenHeight, maxScreenWidth, maxScreenHeight, c.ScreenWidth, c.ScreenHeight)
 	}
 	if c.DefaultMaxSessions < 1 || c.DefaultMaxSessions > maxProfileSessionLimit {
 		return fmt.Errorf("CHROME_HUB_DEFAULT_MAX_SESSIONS must be between 1 and %d, got %d", maxProfileSessionLimit, c.DefaultMaxSessions)
@@ -188,4 +211,20 @@ func validateProxyURL(raw string) error {
 		return fmt.Errorf("must not include credentials, path, query, or fragment")
 	}
 	return nil
+}
+
+func parseScreenSize(raw string) (int, int, error) {
+	parts := strings.Split(strings.ToLower(strings.TrimSpace(raw)), "x")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("CHROME_HUB_SCREEN_SIZE must use WxH format (e.g. 1920x1080), got %q", raw)
+	}
+	w, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	if err != nil {
+		return 0, 0, fmt.Errorf("CHROME_HUB_SCREEN_SIZE invalid width in %q: %w", raw, err)
+	}
+	h, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err != nil {
+		return 0, 0, fmt.Errorf("CHROME_HUB_SCREEN_SIZE invalid height in %q: %w", raw, err)
+	}
+	return w, h, nil
 }

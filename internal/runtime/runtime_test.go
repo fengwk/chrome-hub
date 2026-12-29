@@ -228,5 +228,27 @@ func TestManagerResolvesGlobalDefaultProxy(t *testing.T) {
 		if specs[i].EffectiveProxy != want {
 			t.Errorf("spec[%d].EffectiveProxy = %q, want %q", i, specs[i].EffectiveProxy, want)
 		}
+		if specs[i].ScreenWidth != defaultScreenWidth || specs[i].ScreenHeight != defaultScreenHeight {
+			t.Errorf("spec[%d] default screen = %dx%d, want %dx%d", i, specs[i].ScreenWidth, specs[i].ScreenHeight, defaultScreenWidth, defaultScreenHeight)
+		}
+	}
+}
+
+func TestManagerCustomScreenSize(t *testing.T) {
+	launcher := &fakeLauncher{}
+	mgr := NewManager(t.TempDir(), t.TempDir(), nil,
+		WithLauncher(launcher),
+		WithScreenSize(1600, 900),
+	)
+	defer mgr.Shutdown(context.Background())
+
+	prof := store.Profile{ID: "p-screen", Name: "Screen", MaxSessions: 2, Enabled: true}
+	if _, err := mgr.Start(context.Background(), prof); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	launcher.mu.Lock()
+	defer launcher.mu.Unlock()
+	if len(launcher.specs) != 1 || launcher.specs[0].ScreenWidth != 1600 || launcher.specs[0].ScreenHeight != 900 {
+		t.Fatalf("unexpected launch spec screen size: %+v", launcher.specs)
 	}
 }

@@ -29,6 +29,9 @@ const (
 	StatusStarting = "starting"
 	StatusRunning  = "running"
 	StatusError    = "error"
+
+	defaultScreenWidth  = 1920
+	defaultScreenHeight = 1080
 )
 
 // Sentinel errors returned by Manager.
@@ -70,6 +73,8 @@ type ProcessHandle interface {
 type LaunchSpec struct {
 	Profile           store.Profile
 	EffectiveProxy    string
+	ScreenWidth       int
+	ScreenHeight      int
 	CDPPort           int
 	VNCPort           int
 	Display           string
@@ -135,6 +140,8 @@ type Manager struct {
 	logger         *slog.Logger
 	onReset        func(profileID string)
 	defaultProxyFn func(ctx context.Context) string
+	screenWidth    int
+	screenHeight   int
 	restartDelay   time.Duration
 
 	mu          sync.Mutex
@@ -176,6 +183,16 @@ func WithDefaultProxyResolver(fn func(ctx context.Context) string) ManagerOption
 	return func(m *Manager) { m.defaultProxyFn = fn }
 }
 
+// WithScreenSize configures the Xvfb display and Chrome window resolution for launched profiles.
+func WithScreenSize(width, height int) ManagerOption {
+	return func(m *Manager) {
+		if width > 0 && height > 0 {
+			m.screenWidth = width
+			m.screenHeight = height
+		}
+	}
+}
+
 // NewManager creates a profile runtime Manager.
 func NewManager(dataDir, socketRoot string, logger *slog.Logger, opts ...ManagerOption) *Manager {
 	if logger == nil {
@@ -186,6 +203,8 @@ func NewManager(dataDir, socketRoot string, logger *slog.Logger, opts ...Manager
 		socketRoot:   socketRoot,
 		launcher:     &OSLauncher{ChromeBinary: "google-chrome-stable"},
 		logger:       logger,
+		screenWidth:  defaultScreenWidth,
+		screenHeight: defaultScreenHeight,
 		restartDelay: 3 * time.Second,
 		instances:    make(map[string]*managedInstance),
 		nextDisplay:  100,
@@ -469,6 +488,8 @@ func (m *Manager) prepareSpecLocked(p store.Profile, effectiveProxy string) (Lau
 	return LaunchSpec{
 		Profile:           p,
 		EffectiveProxy:    effectiveProxy,
+		ScreenWidth:       m.screenWidth,
+		ScreenHeight:      m.screenHeight,
 		CDPPort:           cdpPort,
 		VNCPort:           vncPort,
 		Display:           display,
@@ -529,9 +550,16 @@ func (l *OSLauncher) Launch(ctx context.Context, spec LaunchSpec) (ProcessHandle
 		_ = pg.Stop(stopCtx)
 	}
 
+	screenW := spec.ScreenWidth
+	screenH := spec.ScreenHeight
+	if screenW <= 0 || screenH <= 0 {
+		screenW = defaultScreenWidth
+		screenH = defaultScreenHeight
+	}
+
 	// 1. Xvfb
 	xvfbCmd, err := pg.startSubprocess(spec.LogDir, "xvfb.log", spec.Env, xvfbBin,
-		spec.Display, "-screen", "0", "1280x900x24", "-ac", "+extension", "GLX", "+render", "-noreset")
+		spec.Display, "-screen", "0", fmt.Sprintf("%dx%dx24", screenW, screenH), "-ac", "+extension", "GLX", "+render", "-noreset")
 	if err != nil {
 		cleanupOnErr()
 		return nil, fmt.Errorf("start Xvfb: %w", err)
@@ -563,8 +591,9 @@ func (l *OSLauncher) Launch(ctx context.Context, spec LaunchSpec) (ProcessHandle
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-background-networking",
-		"--window-size=1280,900",
+		fmt.Sprintf("--window-size=%d,%d", screenW, screenH),
 		"--window-position=0,0",
+		"--start-maximized",
 	}
 	proxyServer := strings.TrimSpace(spec.EffectiveProxy)
 	if proxyServer == "" {

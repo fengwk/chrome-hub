@@ -1213,8 +1213,63 @@ tr:last-child td {
 }
 
 .vnc-shell:fullscreen {
+  position: relative;
   width: 100vw;
   height: 100vh;
+  overflow: hidden;
+}
+
+.vnc-fs-hotzone {
+  display: none;
+}
+
+.vnc-shell:fullscreen .vnc-fs-hotzone {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 5px;
+  z-index: 19;
+}
+
+.vnc-shell:fullscreen .vnc-fs-hotzone::after {
+  content: "";
+  width: 56px;
+  height: 4px;
+  margin-top: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--fg-4);
+  opacity: 0.45;
+  transition: opacity var(--duration-fast) var(--ease);
+}
+
+.vnc-shell:fullscreen.is-topbar-visible .vnc-fs-hotzone::after {
+  opacity: 0;
+}
+
+.vnc-shell:fullscreen .vnc-topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  background: var(--surface-glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform var(--duration-base) var(--ease), opacity var(--duration-base) var(--ease);
+}
+
+.vnc-shell:fullscreen.is-topbar-visible .vnc-topbar {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .vnc-topbar {
@@ -1346,7 +1401,7 @@ input[type="text"].vnc-clip-input:focus {
 .vnc-shell:fullscreen .vnc-stage-wrap {
   flex: 1 1 auto;
   width: 100% !important;
-  height: auto !important;
+  height: 100% !important;
   min-height: 0;
 }
 

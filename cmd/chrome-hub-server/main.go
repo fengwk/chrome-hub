@@ -55,6 +55,7 @@ func main() {
 		cfg.DataDir,
 		cfg.SocketDir,
 		logger,
+		runtime.WithScreenSize(cfg.ScreenWidth, cfg.ScreenHeight),
 		runtime.WithDefaultProxyResolver(func(ctx context.Context) string {
 			val, err := db.GetSetting(ctx, store.SettingDefaultProxy)
 			if err == nil {
