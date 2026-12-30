@@ -1,11 +1,9 @@
 package hubcli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -499,68 +497,25 @@ func runRemoteExec(ctx context.Context, opts Options, cfg ResolvedConfig, argv [
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := opts.HTTPClient.Do(req)
-	if err != nil {
-		return emitFailure(opts, asJSON, ExitFailure, wire.NewError(wire.CodeHubUnreachable, fmt.Sprintf("exec request failed: %v", err), true))
+	resp, execErr := postExec(opts.HTTPClient, req)
+	if execErr != nil {
+		return emitFailure(opts, asJSON, ExitFailure, *execErr)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return emitServerFailure(opts, asJSON, resp.StatusCode, body)
+		return emitFailure(opts, asJSON, ExitFailure, execHTTPFailure(resp))
+	}
+	ev, streamErr := readExecResult(resp.Body)
+	if streamErr != nil {
+		return emitFailure(opts, asJSON, ExitFailure, *streamErr)
 	}
 
-	// Read NDJSON frames until the terminal "result" event.
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var ev wire.ExecEvent
-		if err := json.Unmarshal(line, &ev); err != nil {
-			return emitFailure(opts, asJSON, ExitFailure, wire.NewError(
-				wire.CodeActionOutcomeUnknown,
-				fmt.Sprintf("malformed exec stream event: %v", err),
-				false,
-			))
-		}
-		switch ev.Type {
-		case wire.ExecEventKeepalive:
-			continue
-		case wire.ExecEventResult:
-			if dlErr := downloadArtifacts(ctx, opts.HTTPClient, cfg, browserID, opts.WorkDir, plan.outputMap, ev.Artifacts); dlErr != nil {
-				if ev.Stdout != "" {
-					_, _ = io.WriteString(opts.Stdout, ev.Stdout)
-				}
-				if ev.Stderr != "" {
-					_, _ = io.WriteString(opts.Stderr, ev.Stderr)
-				}
-				return emitFailure(opts, asJSON, ExitFailure, *dlErr)
-			}
-			if ev.Stdout != "" {
-				_, _ = io.WriteString(opts.Stdout, ev.Stdout)
-			}
-			if ev.Stderr != "" {
-				_, _ = io.WriteString(opts.Stderr, ev.Stderr)
-			}
-			return ev.ExitCode
-		}
+	var downloadErr *wire.ErrorEnvelope
+	if ev.ExitCode == ExitOK {
+		downloadErr = downloadArtifacts(ctx, opts.HTTPClient, cfg, browserID, opts.WorkDir, plan, ev.Artifacts)
 	}
-
-	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
-		return emitFailure(opts, asJSON, ExitFailure, wire.NewError(
-			wire.CodeActionOutcomeUnknown,
-			fmt.Sprintf("exec stream interrupted: %v (inspect page state before retrying)", err),
-			false,
-		))
-	}
-	return emitFailure(opts, asJSON, ExitFailure, wire.NewError(
-		wire.CodeActionOutcomeUnknown,
-		"exec stream ended before receiving result (inspect page state before retrying)",
-		false,
-	))
+	return emitExecResult(opts, asJSON, ev, downloadErr)
 }
 
 func resolveBrowserForCall(ctx context.Context, opts Options, cfg ResolvedConfig, asJSON bool) (string, int) {

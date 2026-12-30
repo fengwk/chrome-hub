@@ -31,17 +31,19 @@ import (
 const testAdminKey = "test-admin-secret-key"
 
 type fakeHandle struct {
-	done chan error
-	once sync.Once
-	tabs int
-	mem  int
+	done    chan error
+	once    sync.Once
+	tabs    int
+	mem     int
+	vncPort int
 }
 
 func newFakeHandle(tabs, mem int) *fakeHandle {
 	return &fakeHandle{done: make(chan error, 1), tabs: tabs, mem: mem}
 }
 
-func (h *fakeHandle) Wait() error { return <-h.done }
+func (h *fakeHandle) VNCStatus() (int, string) { return h.vncPort, "" }
+func (h *fakeHandle) Wait() error              { return <-h.done }
 func (h *fakeHandle) Stop(_ context.Context) error {
 	h.once.Do(func() { close(h.done) })
 	return nil
@@ -52,8 +54,10 @@ func (h *fakeHandle) Metrics(_ context.Context) runtime.Metrics {
 
 type fakeLauncher struct{}
 
-func (f *fakeLauncher) Launch(_ context.Context, _ runtime.LaunchSpec) (runtime.ProcessHandle, error) {
-	return newFakeHandle(3, 256), nil
+func (f *fakeLauncher) Launch(_ context.Context, spec runtime.LaunchSpec) (runtime.ProcessHandle, error) {
+	h := newFakeHandle(3, 256)
+	h.vncPort = spec.VNCPort
+	return h, nil
 }
 
 type fakeRunner struct {

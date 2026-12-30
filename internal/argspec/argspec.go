@@ -4,6 +4,10 @@ import (
 	"strings"
 )
 
+// ExecOutputPrefix reserves per-invocation output directories for mapped files.
+// A late write into a previous invocation's directory is not a script artifact.
+const ExecOutputPrefix = "out/exec-"
+
 // Direction indicates whether a path argument is read as input or written as output.
 type Direction int
 

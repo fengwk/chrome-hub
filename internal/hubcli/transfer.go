@@ -2,6 +2,7 @@ package hubcli
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/fengwk/chrome-hub/internal/argspec"
@@ -26,9 +28,10 @@ const (
 )
 
 type transferPlan struct {
-	argv      []string
-	stdinB64  string
-	outputMap map[string]string // remote workdir relative path -> local destination path
+	argv           []string
+	stdinB64       string
+	outputMap      map[string]string // remote workdir relative path -> local destination path
+	requiredOutput string            // synchronous command's primary file, if requested
 }
 
 // prepareExecTransfer inspects argv via argspec, uploads every local input file
@@ -47,6 +50,12 @@ func prepareExecTransfer(
 	}
 
 	uploaded := make(map[string]string) // "<sha256>/<safeName>" -> remote rel path
+	cmd := argspec.CommandName(argv)
+	outDir := argspec.ExecOutputPrefix + rand.Text()
+	// Recording spans commands: stop --expect-path must reproduce start's path.
+	if cmd == "record" {
+		outDir = "out"
+	}
 	outIdx := 0
 
 	rewritten, err := argspec.Rewrite(argv, func(h argspec.PathArg) (string, error) {
@@ -55,7 +64,13 @@ func prepareExecTransfer(
 			return uploadLocalInput(ctx, client, cfg, browserID, h.Value, uploaded)
 		case argspec.DirOutput:
 			safeName := sanitizeBaseName(h.Value, fmt.Sprintf("output-%d", outIdx))
-			remotePath := fmt.Sprintf("out/%d/%s", outIdx, safeName)
+			remotePath := fmt.Sprintf("%s/%d/%s", outDir, outIdx, safeName)
+			if h.FlagName != "--with-screenshot" {
+				switch cmd {
+				case "screenshot", "pdf", "download", "download-url", "wait":
+					plan.requiredOutput = remotePath
+				}
+			}
 			outIdx++
 			plan.outputMap[remotePath] = h.Value
 			return remotePath, nil
@@ -176,18 +191,25 @@ func downloadArtifacts(
 	cfg ResolvedConfig,
 	browserID string,
 	workDir string,
-	outputMap map[string]string,
+	plan transferPlan,
 	artifacts []wire.Artifact,
 ) *wire.ErrorEnvelope {
-	if len(artifacts) == 0 {
-		return nil
+	if plan.requiredOutput != "" && !slices.ContainsFunc(artifacts, func(a wire.Artifact) bool {
+		return a.Path == plan.requiredOutput
+	}) {
+		env := wire.NewError(wire.CodeInternalError, "remote command succeeded but the requested output file was not returned", false)
+		return &env
 	}
 	if workDir == "" {
 		workDir = "."
 	}
 
 	for _, art := range artifacts {
-		destPath, envErr := resolveArtifactDest(workDir, outputMap, art.Path)
+		// Older servers can also return a late download from a different exec.
+		if _, mapped := plan.outputMap[art.Path]; !mapped && strings.HasPrefix(art.Path, argspec.ExecOutputPrefix) {
+			continue
+		}
+		destPath, envErr := resolveArtifactDest(workDir, plan.outputMap, art.Path)
 		if envErr != nil {
 			return envErr
 		}
@@ -242,6 +264,11 @@ func downloadOneArtifact(
 	art wire.Artifact,
 	destPath string,
 ) *wire.ErrorEnvelope {
+	// Never promote a previous .part file based on its length alone.
+	if art.Size < 0 || wire.ValidateSHA256(art.SHA256) != nil {
+		env := wire.NewError(wire.CodeArtifactDownloadFailed, "invalid artifact size or sha256", false)
+		return &env
+	}
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		env := wire.NewError(wire.CodeInternalError, fmt.Sprintf("create parent dir for %q: %v", destPath, err), false)
 		return &env
@@ -263,7 +290,7 @@ func downloadOneArtifact(
 			if art.Size > 0 && st.Size() > 0 && st.Size() < art.Size {
 				offset = st.Size()
 			} else if art.Size > 0 && st.Size() == art.Size {
-				if verifyPartAndCommit(partPath, destPath, art.SHA256) == nil {
+				if verifyPartAndCommit(partPath, destPath, art) == nil {
 					return nil
 				}
 				_ = os.Remove(partPath)
@@ -279,9 +306,7 @@ func downloadOneArtifact(
 		}
 		if offset > 0 {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
-			if art.SHA256 != "" {
-				req.Header.Set("If-Range", fmt.Sprintf(`"sha256-%s"`, art.SHA256))
-			}
+			req.Header.Set("If-Range", fmt.Sprintf(`"sha256-%s"`, art.SHA256))
 		}
 
 		resp, err := client.Do(req)
@@ -335,7 +360,7 @@ func downloadOneArtifact(
 		}
 
 		// Verify size and SHA-256 before atomic rename.
-		if err := verifyPartAndCommit(partPath, destPath, art.SHA256); err != nil {
+		if err := verifyPartAndCommit(partPath, destPath, art); err != nil {
 			_ = os.Remove(partPath)
 			lastErr = wire.NewError(wire.CodeInternalError, fmt.Sprintf("verify artifact %q: %v", art.Path, err), true)
 			continue
@@ -354,15 +379,13 @@ var (
 	errFatalDownload = errors.New("fatal download")
 )
 
-func verifyPartAndCommit(partPath, destPath, expectedSHA string) error {
-	if expectedSHA != "" {
-		got, _, err := hashLocalFile(partPath)
-		if err != nil {
-			return err
-		}
-		if got != expectedSHA {
-			return fmt.Errorf("sha256 mismatch: expected %s, got %s", expectedSHA, got)
-		}
+func verifyPartAndCommit(partPath, destPath string, art wire.Artifact) error {
+	got, size, err := hashLocalFile(partPath)
+	if err != nil {
+		return err
+	}
+	if size != art.Size || got != art.SHA256 {
+		return fmt.Errorf("artifact size or sha256 mismatch")
 	}
 	return os.Rename(partPath, destPath)
 }

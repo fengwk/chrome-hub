@@ -110,8 +110,8 @@ func snapshotWorkDir(workDir string) (map[string]fileStat, error) {
 	return snap, err
 }
 
-// diffArtifacts identifies files added or modified outside "in/", plus any
-// explicitly referenced output paths that exist after command execution.
+// diffArtifacts returns only new or changed files. A path in argv is not proof
+// that the command wrote it: an earlier attempt may have left a file there.
 func diffArtifacts(workDir string, before map[string]fileStat, argv []string) ([]wire.Artifact, error) {
 	after, err := snapshotWorkDir(workDir)
 	if err != nil {
@@ -129,9 +129,10 @@ func diffArtifacts(workDir string, before map[string]fileStat, argv []string) ([
 
 	var candidates []string
 	for rel, st := range after {
-		prev, existed := before[rel]
-		_, isExplicit := explicit[rel]
-		if !existed || prev.size != st.size || prev.mtimeNs != st.mtimeNs || isExplicit {
+		if _, mapped := explicit[rel]; !mapped && strings.HasPrefix(rel, argspec.ExecOutputPrefix) {
+			continue
+		}
+		if prev, existed := before[rel]; !existed || prev != st {
 			candidates = append(candidates, rel)
 		}
 	}

@@ -19,6 +19,32 @@ import (
 	"github.com/fengwk/chrome-hub/internal/wire"
 )
 
+func TestOutputScopedPerExec(t *testing.T) {
+	planFor := func(argv ...string) transferPlan {
+		t.Helper()
+		plan, err := prepareExecTransfer(t.Context(), nil, ResolvedConfig{}, "work", argv, nil)
+		if err != nil {
+			t.Fatal(err.Error)
+		}
+		return plan
+	}
+	seen := make(map[string]bool)
+	for _, path := range []string{"first/shot.png", "first/shot.png", "second/shot.png"} {
+		plan := planFor("screenshot", path)
+		remote := plan.argv[1]
+		if seen[remote] || plan.outputMap[remote] != path || !strings.HasSuffix(remote, "/0/shot.png") {
+			t.Fatalf("output path reused or mismapped: %q -> %q", path, remote)
+		}
+		seen[remote] = true
+	}
+	// record stop compares against the path handed to the earlier start call.
+	start := planFor("record", "start", "capture.webm")
+	stop := planFor("record", "stop", "--expect-path", "capture.webm")
+	if start.argv[2] != stop.argv[3] {
+		t.Fatalf("recording path mismatch: %v vs %v", start.argv, stop.argv)
+	}
+}
+
 func TestTransparentUploadOutputMappingAndUnmappedCollision(t *testing.T) {
 	workDir := t.TempDir()
 	inFile := filepath.Join(workDir, "photo.png")
@@ -69,11 +95,12 @@ func TestTransparentUploadOutputMappingAndUnmappedCollision(t *testing.T) {
 				ExitCode: 0,
 				Stdout:   "uploaded\n",
 				Artifacts: []wire.Artifact{
-					{Path: "out/0/shot.png", Size: int64(len(outBytes)), SHA256: outDigest},
+					{Path: req.Argv[1], Size: int64(len(outBytes)), SHA256: outDigest},
+					{Path: "out/exec-previous/0/shot.png", Size: int64(len(outBytes)), SHA256: outDigest},
 					{Path: "auto.png", Size: int64(len(unmappedBytes)), SHA256: unmappedDigest},
 				},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/browsers/work/sessions/s1/files/out/0/shot.png":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/browsers/work/sessions/s1/files/"+receivedArgv[1]:
 			w.Header().Set("ETag", `"sha256-`+outDigest+`"`)
 			_, _ = w.Write(outBytes)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/browsers/work/sessions/s1/files/auto.png":
@@ -116,7 +143,7 @@ func TestTransparentUploadOutputMappingAndUnmappedCollision(t *testing.T) {
 	}
 
 	wantRemoteIn := "in/" + inDigest + "/photo.png"
-	if len(receivedArgv) != 6 || receivedArgv[1] != "out/0/shot.png" || receivedArgv[4] != wantRemoteIn || receivedArgv[5] != wantRemoteIn {
+	if len(receivedArgv) != 6 || !strings.HasPrefix(receivedArgv[1], "out/exec-") || !strings.HasSuffix(receivedArgv[1], "/0/shot.png") || receivedArgv[4] != wantRemoteIn || receivedArgv[5] != wantRemoteIn {
 		t.Fatalf("unexpected rewritten argv: %v", receivedArgv)
 	}
 
@@ -136,6 +163,34 @@ func TestTransparentUploadOutputMappingAndUnmappedCollision(t *testing.T) {
 	}
 }
 
+func TestUnverifiedArtifactCannotReplaceDestination(t *testing.T) {
+	data := []byte("remote")
+	sum := sha256.Sum256(data)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(data)
+	}))
+	defer ts.Close()
+	for _, art := range []wire.Artifact{
+		{Path: "missing-digest", Size: int64(len(data))},
+		{Path: "wrong-size", Size: int64(len(data) + 1), SHA256: hex.EncodeToString(sum[:])},
+	} {
+		t.Run(art.Path, func(t *testing.T) {
+			dest := filepath.Join(t.TempDir(), "shot.png")
+			if err := os.WriteFile(dest, []byte("local"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Same length as the expected download, but left by another command.
+			if err := os.WriteFile(dest+".part", []byte("stale!"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env := downloadOneArtifact(t.Context(), ts.Client(), ResolvedConfig{URL: ts.URL, Session: "s1"}, "work", art, dest)
+			if got, err := os.ReadFile(dest); env == nil || err != nil || string(got) != "local" {
+				t.Errorf("expected delivery error and unchanged destination: error=%+v dest=%q read=%v", env, got, err)
+			}
+		})
+	}
+}
+
 func TestArtifactRangeResumeAndIntegrityVerification(t *testing.T) {
 	workDir := t.TempDir()
 	full := bytes.Repeat([]byte("0123456789"), 10) // 100 bytes
@@ -148,20 +203,27 @@ func TestArtifactRangeResumeAndIntegrityVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var remotePath string
 	var gotRangeHeader string
 	var gotIfRangeHeader string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/exec"):
+			var req wire.ExecRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Argv) != 2 {
+				t.Errorf("unexpected pdf request: %v, %v", req.Argv, err)
+				return
+			}
+			remotePath = req.Argv[1]
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			_ = json.NewEncoder(w).Encode(wire.ExecEvent{
 				Type:     wire.ExecEventResult,
 				ExitCode: 0,
 				Artifacts: []wire.Artifact{
-					{Path: "out/0/report.pdf", Size: int64(len(full)), SHA256: digest},
+					{Path: remotePath, Size: int64(len(full)), SHA256: digest},
 				},
 			})
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/files/out/0/report.pdf"):
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/files/"+remotePath):
 			gotRangeHeader = r.Header.Get("Range")
 			gotIfRangeHeader = r.Header.Get("If-Range")
 			w.Header().Set("ETag", `"sha256-`+digest+`"`)

@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -82,16 +81,15 @@ type sessionKey struct {
 }
 
 type sessionState struct {
+	execMu     sync.Mutex // Covers both snapshots and the command; never acquired under Manager.mu.
 	browser    string
 	name       string
 	workDir    string
+	instance   runtime.InstanceInfo
 	lastActive time.Time
 	inFlight   int
-}
-
-type pendingDelete struct {
-	rootDir  string
-	deleteAt time.Time
+	readers    int // Downloads pin the path only until they have an open file.
+	closing    bool
 }
 
 // Manager owns in-memory session state, per-profile download locks, workdirs,
@@ -110,7 +108,8 @@ type Manager struct {
 
 	mu             sync.Mutex
 	sessions       map[sessionKey]*sessionState
-	pendingCleanup map[sessionKey]pendingDelete
+	pendingCleanup map[sessionKey]*pendingDelete
+	isolated       map[string]struct{}
 	downloadLocks  map[string]*sync.Mutex
 	closed         bool
 }
@@ -166,13 +165,15 @@ func NewManager(cfg Config, rt RuntimeProvider, profiles ProfileLimitLookup, log
 		baseCtx:        baseCtx,
 		baseCancel:     baseCancel,
 		sessions:       make(map[sessionKey]*sessionState),
-		pendingCleanup: make(map[sessionKey]pendingDelete),
+		pendingCleanup: make(map[sessionKey]*pendingDelete),
+		isolated:       make(map[string]struct{}),
 		downloadLocks:  make(map[string]*sync.Mutex),
 	}
 	for _, opt := range opts {
 		opt(m)
 	}
 
+	m.recoverCleanup()
 	m.wg.Add(1)
 	go m.reapLoop()
 	return m
@@ -225,12 +226,13 @@ func (m *Manager) Exec(
 		stdinBytes = decoded
 	}
 
-	inst, maxSessions, sErr := m.resolveRunningProfile(reqCtx, browser)
+	maxSessions, sErr := m.resolveProfileLimit(reqCtx, browser)
 	if sErr != nil {
 		return outcome, sErr
 	}
 
-	st, created, sErr := m.acquireSession(browser, sessionName, maxSessions, true)
+	closing := cmdName == "close" || cmdName == "done"
+	st, created, sErr := m.acquireSession(browser, sessionName, maxSessions, closing)
 	if sErr != nil {
 		return outcome, sErr
 	}
@@ -239,10 +241,11 @@ func (m *Manager) Exec(
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		st.inFlight--
+		st.closing = false
 		if created && st.inFlight == 0 {
 			key := sessionKey{browser: browser, name: sessionName}
-			if cur, ok := m.sessions[key]; ok && cur == st {
-				delete(m.sessions, key)
+			if m.sessions[key] == st {
+				m.retireLocked(key, st)
 			}
 		}
 	}
@@ -265,7 +268,6 @@ func (m *Manager) Exec(
 		)
 	}
 
-	outcome.Started = true
 	argvCopy := append([]string(nil), req.Argv...)
 	isDownload := argspec.IsDownloadCommand(argvCopy)
 	dlLock := m.profileDownloadLock(browser)
@@ -276,22 +278,45 @@ func (m *Manager) Exec(
 	}
 	doneCh := make(chan runDone, 1)
 
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		releasePreFlight()
+		return outcome, managerClosedError()
+	}
 	m.wg.Add(1)
+	m.mu.Unlock()
+	outcome.Started = true
 	go func() {
 		defer m.wg.Done()
 
+		st.execMu.Lock()
+		defer st.execMu.Unlock()
 		if isDownload {
 			dlLock.Lock()
 			defer dlLock.Unlock()
 		}
 
-		before, _ := snapshotWorkDir(st.workDir)
+		// A profile reset can retire a queued operation while either lock is held.
+		m.mu.Lock()
+		retired := m.sessions[sessionKey{browser: browser, name: sessionName}] != st
+		m.mu.Unlock()
+		if retired {
+			m.finishExec(st, cmdName, 1)
+			doneCh <- runDone{
+				event:    wire.ExecEvent{Type: wire.ExecEventResult, ExitCode: 1, Stderr: "profile reset before command started\n"},
+				duration: time.Since(start),
+			}
+			return
+		}
+
+		before, snapshotErr := snapshotWorkDir(st.workDir)
 		runRes, runErr := m.runner.Run(m.baseCtx, RunRequest{
 			Browser:        browser,
 			Session:        sessionName,
-			CDPPort:        inst.CDPPort,
+			CDPPort:        st.instance.CDPPort,
 			WorkDir:        st.workDir,
-			Env:            buildExecEnv(inst),
+			Env:            buildExecEnv(st.instance),
 			Argv:           argvCopy,
 			Stdin:          stdinBytes,
 			MaxOutputBytes: m.cfg.MaxOutputBytes,
@@ -312,8 +337,14 @@ func (m *Manager) Exec(
 			event.Stderr += runErr.Error()
 		}
 
-		if artifacts, diffErr := diffArtifacts(st.workDir, before, argvCopy); diffErr == nil && len(artifacts) > 0 {
-			event.Artifacts = artifacts
+		if event.ExitCode == 0 {
+			// A partial baseline could make unrelated files look new.
+			if snapshotErr == nil {
+				event.Artifacts, snapshotErr = diffArtifacts(st.workDir, before, argvCopy)
+			}
+			if snapshotErr != nil {
+				event.Stderr += "\nWarning: could not determine the files produced by this command.\n"
+			}
 		}
 
 		m.finishExec(st, cmdName, event.ExitCode)
@@ -364,7 +395,7 @@ func (m *Manager) UploadInput(ctx context.Context, browser, sessionName, digest,
 		return UploadResult{}, newError(http.StatusBadRequest, wire.CodeInvalidRequest, err.Error(), false)
 	}
 
-	_, maxSessions, sErr := m.resolveRunningProfile(ctx, browser)
+	maxSessions, sErr := m.resolveProfileLimit(ctx, browser)
 	if sErr != nil {
 		return UploadResult{}, sErr
 	}
@@ -374,11 +405,11 @@ func (m *Manager) UploadInput(ctx context.Context, browser, sessionName, digest,
 		return UploadResult{}, sErr
 	}
 
+	defer m.finishOperation(st, false)
 	res, uploadErr := writeFileVerified(st.workDir, digest, filename, body, m.cfg.QuotaBytes)
 	if uploadErr != nil {
 		return UploadResult{}, uploadErr
 	}
-	m.touchSession(st)
 	return res, nil
 }
 
@@ -392,15 +423,27 @@ func (m *Manager) OpenDownloadFile(browser, sessionName, relPath string) (*Downl
 		return nil, newError(http.StatusBadRequest, wire.CodeInvalidRequest, err.Error(), false)
 	}
 
-	workDir := m.sessionWorkDir(browser, sessionName)
-	if _, err := os.Stat(workDir); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, newError(http.StatusNotFound, wire.CodeNotFound, fmt.Sprintf("session %q workdir not found", sessionName), false)
+	key := sessionKey{browser: browser, name: sessionName}
+	m.mu.Lock()
+	st := m.sessions[key]
+	if st == nil {
+		if pd := m.pendingCleanup[key]; pd != nil && m.now().Before(pd.deleteAt) {
+			st = pd.state
 		}
-		return nil, newError(http.StatusInternalServerError, wire.CodeInternalError, fmt.Sprintf("stat session workdir: %v", err), false)
 	}
+	if st == nil {
+		m.mu.Unlock()
+		return nil, newError(http.StatusNotFound, wire.CodeNotFound, fmt.Sprintf("session %q workdir not found", sessionName), false)
+	}
+	st.readers++
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		st.readers--
+		m.mu.Unlock()
+	}()
 
-	df, dErr := openWorkDirFile(workDir, relPath)
+	df, dErr := openWorkDirFile(st.workDir, relPath)
 	if dErr != nil {
 		return nil, dErr
 	}
@@ -408,7 +451,8 @@ func (m *Manager) OpenDownloadFile(browser, sessionName, relPath string) (*Downl
 }
 
 // Delete closes a session idempotently, invokes chrome-use close if the profile
-// is running, and schedules workdir deletion after WorkDirRetention.
+// is running, and schedules workdir deletion after WorkDirRetention. A
+// session with an in-flight exec or upload returns a retryable conflict.
 func (m *Manager) Delete(ctx context.Context, browser, sessionName string) error {
 	if err := wire.ValidateIdentifier("browser", browser); err != nil {
 		return newError(http.StatusBadRequest, wire.CodeInvalidRequest, err.Error(), false)
@@ -419,18 +463,26 @@ func (m *Manager) Delete(ctx context.Context, browser, sessionName string) error
 
 	key := sessionKey{browser: browser, name: sessionName}
 	m.mu.Lock()
-	st, ok := m.sessions[key]
-	if ok {
-		delete(m.sessions, key)
-		m.scheduleCleanupLocked(key)
-	}
-	m.mu.Unlock()
-
-	if !ok {
+	st := m.sessions[key]
+	if st == nil {
+		m.mu.Unlock()
 		return nil
 	}
+	if m.closed {
+		m.mu.Unlock()
+		return managerClosedError()
+	}
+	if st.inFlight > 0 {
+		m.mu.Unlock()
+		return sessionBusyError(sessionName)
+	}
+	st.inFlight++ // Reserve this generation through the best-effort close.
+	m.retireLocked(key, st)
+	m.wg.Add(1)
+	m.mu.Unlock()
 
-	m.closeInBrowser(ctx, browser, sessionName, st.workDir)
+	defer m.wg.Done()
+	m.closeInBrowser(ctx, st)
 	return nil
 }
 
@@ -439,12 +491,10 @@ func (m *Manager) Delete(ctx context.Context, browser, sessionName string) error
 func (m *Manager) ResetProfile(browser string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for key := range m.sessions {
-		if key.browser != browser {
-			continue
+	for key, st := range m.sessions {
+		if key.browser == browser {
+			m.retireLocked(key, st)
 		}
-		delete(m.sessions, key)
-		m.scheduleCleanupLocked(key)
 	}
 }
 
@@ -513,35 +563,41 @@ func (m *Manager) WorkDirBytes(browser string) int64 {
 	return dirSizeBytes(filepath.Join(m.cfg.DataDir, "sessions", browser))
 }
 
-func (m *Manager) resolveRunningProfile(ctx context.Context, browser string) (runtime.InstanceInfo, int, *Error) {
+func (m *Manager) resolveProfileLimit(ctx context.Context, browser string) (int, *Error) {
 	maxSessions := m.cfg.DefaultMaxSessions
 	if m.profiles != nil {
 		prof, err := m.profiles.GetProfile(ctx, browser)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return runtime.InstanceInfo{}, 0, newError(http.StatusNotFound, wire.CodeNotFound, fmt.Sprintf("browser profile %q not found", browser), false)
+				return 0, newError(http.StatusNotFound, wire.CodeNotFound, fmt.Sprintf("browser profile %q not found", browser), false)
 			}
-			return runtime.InstanceInfo{}, 0, newError(http.StatusInternalServerError, wire.CodeInternalError, fmt.Sprintf("lookup profile %q: %v", browser, err), false)
+			return 0, newError(http.StatusInternalServerError, wire.CodeInternalError, fmt.Sprintf("lookup profile %q: %v", browser, err), false)
 		}
 		if prof.MaxSessions > 0 {
 			maxSessions = prof.MaxSessions
 		}
 	}
-
-	if m.runtime == nil {
-		return runtime.InstanceInfo{}, 0, newError(http.StatusServiceUnavailable, wire.CodeProfileNotRunning, fmt.Sprintf("browser profile %q is not running", browser), false)
-	}
-	inst, err := m.runtime.GetRunning(browser)
-	if err != nil {
-		if errors.Is(err, runtime.ErrProfileStarting) {
-			return runtime.InstanceInfo{}, 0, newError(http.StatusServiceUnavailable, wire.CodeProfileNotRunning, fmt.Sprintf("browser profile %q is starting", browser), true)
-		}
-		return runtime.InstanceInfo{}, 0, newError(http.StatusServiceUnavailable, wire.CodeProfileNotRunning, fmt.Sprintf("browser profile %q is not running", browser), false)
-	}
-	return inst, maxSessions, nil
+	return maxSessions, nil
 }
 
-func (m *Manager) acquireSession(browser, sessionName string, maxSessions int, markInFlight bool) (*sessionState, bool, *Error) {
+func (m *Manager) runningProfile(browser string) (runtime.InstanceInfo, *Error) {
+	if m.runtime != nil {
+		inst, err := m.runtime.GetRunning(browser)
+		if err == nil {
+			return inst, nil
+		}
+		if errors.Is(err, runtime.ErrProfileStarting) {
+			return runtime.InstanceInfo{}, newError(http.StatusServiceUnavailable, wire.CodeProfileNotRunning, fmt.Sprintf("browser profile %q is starting", browser), true)
+		}
+	}
+	return runtime.InstanceInfo{}, newError(http.StatusServiceUnavailable, wire.CodeProfileNotRunning, fmt.Sprintf("browser profile %q is not running", browser), false)
+}
+
+func sameBrowserInstance(a, b runtime.InstanceInfo) bool {
+	return a.ProfileID == b.ProfileID && a.Display == b.Display && a.CDPPort == b.CDPPort
+}
+
+func (m *Manager) acquireSession(browser, sessionName string, maxSessions int, closing bool) (*sessionState, bool, *Error) {
 	key := sessionKey{browser: browser, name: sessionName}
 	now := m.now()
 
@@ -549,14 +605,22 @@ func (m *Manager) acquireSession(browser, sessionName string, maxSessions int, m
 	defer m.mu.Unlock()
 
 	if m.closed {
-		return nil, false, newError(http.StatusServiceUnavailable, wire.CodeInternalError, "session manager is shutting down", false)
+		return nil, false, managerClosedError()
 	}
 
+	// Resolve the endpoint while admission is serialized with ResetProfile.
+	// Runtime invokes the reset callback after releasing its own mutex.
+	inst, sErr := m.runningProfile(browser)
+	if sErr != nil {
+		return nil, false, sErr
+	}
 	if st, ok := m.sessions[key]; ok {
-		st.lastActive = now
-		if markInFlight {
-			st.inFlight++
+		if !sameBrowserInstance(st.instance, inst) || st.closing || (closing && st.inFlight > 0) {
+			return nil, false, sessionBusyError(sessionName)
 		}
+		st.lastActive = now
+		st.inFlight++
+		st.closing = closing
 		return st, false, nil
 	}
 
@@ -575,49 +639,53 @@ func (m *Manager) acquireSession(browser, sessionName string, maxSessions int, m
 		)
 	}
 
-	workDir := m.sessionWorkDir(browser, sessionName)
-	if _, wasPending := m.pendingCleanup[key]; wasPending {
-		delete(m.pendingCleanup, key)
-		_ = os.RemoveAll(m.sessionRootDir(browser, sessionName))
+	if pd := m.pendingCleanup[key]; pd != nil {
+		if pd.pinned() {
+			return nil, false, sessionBusyError(sessionName)
+		}
+		if err := m.isolateLocked(key); err != nil {
+			return nil, false, newError(http.StatusInternalServerError, wire.CodeInternalError, fmt.Sprintf("isolate previous session workdir: %v", err), true)
+		}
 	}
-	if err := os.MkdirAll(workDir, 0o755); err != nil {
-		return nil, false, newError(http.StatusInternalServerError, wire.CodeInternalError, fmt.Sprintf("create session workdir: %v", err), false)
+	if err := m.createWorkDir(key); err != nil {
+		return nil, false, newError(http.StatusInternalServerError, wire.CodeInternalError, fmt.Sprintf("create session workdir: %v", err), true)
 	}
 
 	st := &sessionState{
 		browser:    browser,
 		name:       sessionName,
-		workDir:    workDir,
+		workDir:    m.sessionWorkDir(browser, sessionName),
+		instance:   inst,
 		lastActive: now,
-	}
-	if markInFlight {
-		st.inFlight = 1
+		inFlight:   1,
+		closing:    closing,
 	}
 	m.sessions[key] = st
 	return st, true, nil
 }
 
-func (m *Manager) touchSession(st *sessionState) {
-	m.mu.Lock()
-	st.lastActive = m.now()
-	m.mu.Unlock()
+func managerClosedError() *Error {
+	return newError(http.StatusServiceUnavailable, wire.CodeInternalError, "session manager is shutting down", false)
+}
+
+func sessionBusyError(name string) *Error {
+	return newError(http.StatusConflict, wire.CodeProfileBusy, fmt.Sprintf("session %q has in-flight work", name), true)
 }
 
 func (m *Manager) finishExec(st *sessionState, cmdName string, exitCode int) {
+	m.finishOperation(st, (cmdName == "close" || cmdName == "done") && exitCode == 0)
+}
+
+func (m *Manager) finishOperation(st *sessionState, closed bool) {
 	key := sessionKey{browser: st.browser, name: st.name}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if st.inFlight > 0 {
-		st.inFlight--
-	}
+	st.inFlight--
 	st.lastActive = m.now()
-
-	if (cmdName == "close" || cmdName == "done") && exitCode == 0 && st.inFlight == 0 {
-		if cur, ok := m.sessions[key]; ok && cur == st {
-			delete(m.sessions, key)
-			m.scheduleCleanupLocked(key)
-		}
+	st.closing = false
+	if closed && m.sessions[key] == st {
+		m.retireLocked(key, st)
 	}
 }
 
@@ -632,13 +700,6 @@ func (m *Manager) profileDownloadLock(browser string) *sync.Mutex {
 	return mu
 }
 
-func (m *Manager) scheduleCleanupLocked(key sessionKey) {
-	m.pendingCleanup[key] = pendingDelete{
-		rootDir:  m.sessionRootDir(key.browser, key.name),
-		deleteAt: m.now().Add(m.cfg.WorkDirRetention),
-	}
-}
-
 func (m *Manager) sessionRootDir(browser, sessionName string) string {
 	return filepath.Join(m.cfg.DataDir, "sessions", browser, sessionName)
 }
@@ -647,27 +708,28 @@ func (m *Manager) sessionWorkDir(browser, sessionName string) string {
 	return filepath.Join(m.sessionRootDir(browser, sessionName), "work")
 }
 
-func (m *Manager) closeInBrowser(ctx context.Context, browser, sessionName, workDir string) {
-	if m.runtime == nil {
-		return
-	}
-	inst, err := m.runtime.GetRunning(browser)
-	if err != nil {
+func (m *Manager) closeInBrowser(ctx context.Context, st *sessionState) {
+	defer m.finishOperation(st, false)
+	// Skip a stopped or replaced runtime. Never retarget a retiring
+	// generation's close to the replacement endpoint.
+	if inst, err := m.runtime.GetRunning(st.browser); err != nil || !sameBrowserInstance(inst, st.instance) {
 		return
 	}
 	closeCtx, cancel := context.WithTimeout(ctx, closeCommandTimeout)
 	defer cancel()
+	stop := context.AfterFunc(m.baseCtx, cancel)
+	defer stop()
 
 	if _, err := m.runner.Run(closeCtx, RunRequest{
-		Browser:        browser,
-		Session:        sessionName,
-		CDPPort:        inst.CDPPort,
-		WorkDir:        workDir,
-		Env:            buildExecEnv(inst),
+		Browser:        st.browser,
+		Session:        st.name,
+		CDPPort:        st.instance.CDPPort,
+		WorkDir:        st.workDir,
+		Env:            buildExecEnv(st.instance),
 		Argv:           []string{"close"},
 		MaxOutputBytes: 64 * 1024,
 	}); err != nil {
-		m.logger.Warn("best-effort session close failed", "browser", browser, "session", sessionName, "error", err)
+		m.logger.Warn("best-effort session close failed", "browser", st.browser, "session", st.name, "error", err)
 	}
 }
 
@@ -689,33 +751,35 @@ func (m *Manager) reapLoop() {
 func (m *Manager) reapOnce() {
 	now := m.now()
 	var expired []*sessionState
-	var dirsToRemove []string
 
 	m.mu.Lock()
 	for key, st := range m.sessions {
 		if st.inFlight == 0 && now.Sub(st.lastActive) >= m.cfg.IdleTTL {
-			delete(m.sessions, key)
-			m.scheduleCleanupLocked(key)
+			st.inFlight++ // Reserve the name and path while the browser close runs.
+			m.retireLocked(key, st)
 			expired = append(expired, st)
 		}
 	}
 	for key, pd := range m.pendingCleanup {
-		if _, active := m.sessions[key]; active {
-			delete(m.pendingCleanup, key)
-			continue
-		}
-		if !now.Before(pd.deleteAt) {
-			delete(m.pendingCleanup, key)
-			dirsToRemove = append(dirsToRemove, pd.rootDir)
+		if !pd.pinned() && !now.Before(pd.deleteAt) {
+			if err := m.isolateLocked(key); err != nil {
+				m.logger.Warn("could not isolate session workdir", "browser", key.browser, "session", key.name, "error", err)
+			}
+		} else {
+			m.persistDeadlineLocked(key, pd)
 		}
 	}
+	isolated := m.isolated
+	m.isolated = make(map[string]struct{})
 	m.mu.Unlock()
 
+	var closes sync.WaitGroup
 	for _, st := range expired {
-		m.logger.Info("reaping idle session", "browser", st.browser, "session", st.name)
-		m.closeInBrowser(m.baseCtx, st.browser, st.name, st.workDir)
+		closes.Go(func() {
+			m.logger.Info("reaping idle session", "browser", st.browser, "session", st.name)
+			m.closeInBrowser(m.baseCtx, st)
+		})
 	}
-	for _, dir := range dirsToRemove {
-		_ = os.RemoveAll(dir)
-	}
+	m.removeIsolated(isolated)
+	closes.Wait()
 }

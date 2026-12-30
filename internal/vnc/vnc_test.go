@@ -27,6 +27,16 @@ func (f *fakeRuntime) GetRunning(profileID string) (runtime.InstanceInfo, error)
 	return inst, nil
 }
 
+func TestRunningBrowserWithoutVNC(t *testing.T) {
+	rt := &fakeRuntime{inst: map[string]runtime.InstanceInfo{
+		"work": {ProfileID: "work", Status: runtime.StatusRunning, VNCPort: 0},
+	}}
+	ticket, status, env := NewManager(rt, nil, nil).IssueTicket("work")
+	if status != http.StatusServiceUnavailable || env == nil || env.Code != "vnc_unavailable" || ticket.Token != "" {
+		t.Fatalf("missing VNC must not be reported as a stopped browser: status=%d error=%v", status, env)
+	}
+}
+
 func TestTicketSingleUseScopeAndExpiry(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	rt := &fakeRuntime{inst: map[string]runtime.InstanceInfo{

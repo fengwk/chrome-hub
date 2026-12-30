@@ -105,7 +105,7 @@ func (m *Manager) IssueTicket(browser string) (Ticket, int, *wire.ErrorEnvelope)
 		return Ticket{}, http.StatusServiceUnavailable, &env
 	}
 	if inst.VNCPort <= 0 {
-		env := wire.NewError(wire.CodeProfileNotRunning, fmt.Sprintf("browser profile %q has no active VNC display", browser), false)
+		env := wire.NewError(wire.CodeVNCUnavailable, fmt.Sprintf("browser profile %q is running but VNC is unavailable", browser), false)
 		return Ticket{}, http.StatusServiceUnavailable, &env
 	}
 
@@ -173,8 +173,12 @@ func (m *Manager) ServeWS(w http.ResponseWriter, r *http.Request, browser string
 		return
 	}
 	inst, err := m.runtime.GetRunning(browser)
-	if err != nil || inst.VNCPort <= 0 {
+	if err != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, wire.NewError(wire.CodeProfileNotRunning, fmt.Sprintf("browser profile %q is not running", browser), false))
+		return
+	}
+	if inst.VNCPort <= 0 {
+		writeJSONError(w, http.StatusServiceUnavailable, wire.NewError(wire.CodeVNCUnavailable, fmt.Sprintf("browser profile %q is running but VNC is unavailable", browser), false))
 		return
 	}
 

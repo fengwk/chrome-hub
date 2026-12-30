@@ -15,9 +15,11 @@ import (
 )
 
 type fakeHandle struct {
-	waitCh  chan error
-	stopped atomic.Bool
-	metrics Metrics
+	waitCh   chan error
+	exitOnce sync.Once
+	stopped  atomic.Bool
+	metrics  Metrics
+	vncPort  int
 }
 
 func newFakeHandle(m Metrics) *fakeHandle {
@@ -25,28 +27,38 @@ func newFakeHandle(m Metrics) *fakeHandle {
 }
 
 func (h *fakeHandle) Wait() error { return <-h.waitCh }
-func (h *fakeHandle) Stop(_ context.Context) error {
-	if h.stopped.CompareAndSwap(false, true) {
-		h.waitCh <- nil
+func (h *fakeHandle) exit(err error) {
+	h.exitOnce.Do(func() {
+		h.waitCh <- err
 		close(h.waitCh)
-	}
+	})
+}
+func (h *fakeHandle) Stop(_ context.Context) error {
+	h.stopped.Store(true)
+	h.exit(nil)
 	return nil
 }
+func (h *fakeHandle) VNCStatus() (int, string)          { return h.vncPort, "" }
 func (h *fakeHandle) Metrics(_ context.Context) Metrics { return h.metrics }
 
 type fakeLauncher struct {
-	mu       sync.Mutex
-	launches int
-	specs    []LaunchSpec
-	handles  []*fakeHandle
+	mu                  sync.Mutex
+	launches            int
+	specs               []LaunchSpec
+	handles             []*fakeHandle
+	oldStoppedAtRestart bool
 }
 
 func (l *fakeLauncher) Launch(_ context.Context, spec LaunchSpec) (ProcessHandle, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.launches++
+	if l.launches == 2 {
+		l.oldStoppedAtRestart = l.handles[0].stopped.Load()
+	}
 	l.specs = append(l.specs, spec)
 	h := newFakeHandle(Metrics{Tabs: 2, MemoryMB: 512})
+	h.vncPort = spec.VNCPort
 	l.handles = append(l.handles, h)
 	return h, nil
 }
@@ -121,8 +133,7 @@ func TestManagerLifecycleAndCrashAutoRestart(t *testing.T) {
 	launcher.mu.Lock()
 	firstHandle := launcher.handles[0]
 	launcher.mu.Unlock()
-	firstHandle.waitCh <- errors.New("segfault")
-	close(firstHandle.waitCh)
+	firstHandle.exit(errors.New("segfault"))
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -136,9 +147,13 @@ func TestManagerLifecycleAndCrashAutoRestart(t *testing.T) {
 	}
 	launcher.mu.Lock()
 	launches := launcher.launches
+	oldStopped := launcher.oldStoppedAtRestart
 	launcher.mu.Unlock()
 	if launches < 2 {
 		t.Fatalf("expected auto-restart after crash, launches=%d", launches)
+	}
+	if !oldStopped {
+		t.Fatal("auto-restart launched before the old process group was stopped")
 	}
 	if resetCount.Load() < 1 {
 		t.Fatalf("expected onProfileReset callback on crash, count=%d", resetCount.Load())

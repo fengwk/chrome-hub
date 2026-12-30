@@ -70,10 +70,11 @@ chrome-hub-server（Go 单二进制 + SQLite，Docker 单机部署）
 
 ### 4.1 Profile 运行时
 
-- 每个 Profile 一个进程组：Xvfb、openbox、x11vnc（只监听 127.0.0.1）、Google Chrome。停止时先通过 CDP `Browser.close` 让 Cookie 落盘，5 秒内未退出再 `kill(-pgid)` 回收全部子进程。
+- 每个 Profile 独立管理 Xvfb、openbox、x11vnc（只监听 127.0.0.1）和 Google Chrome。启停、重启与崩溃清理在同一 Profile 内互斥。停止时先给 Chrome 发送 SIGTERM，等待最多 5 秒，再按需强制结束并回收辅助进程。未确认停止前不能复用用户目录。
 - 启动 Chrome 前（确认该 Profile 无存活进程组后），先清理 `<chrome-profile>/SingletonLock`、`SingletonCookie`、`SingletonSocket` 残留文件，避免容器强杀或宿主机重启后 Chrome 报“profile in use”无法启动。
 - Chrome 参数只加必要项：`--user-data-dir`、`--remote-debugging-port`（默认只绑定 127.0.0.1）、`--proxy-server`（按 Profile 配置）、`--no-first-run`、`--no-default-browser-check`、窗口尺寸。**不加** `--no-sandbox`、`--enable-automation`、`--headless`，也**不加** `--enable-unsafe-swiftshader`（M0 实测确认：开启 SwiftShader 会触发 rebrowser `headless` 警告且拖慢软件合成点击）。
-- Chrome 启动时保留一个空白页。它不属于任何 session，因此 session 关 tab 不会关掉最后一个窗口。Chrome 意外退出时，服务端自动重启该 Profile，并结束其下所有 session。
+- Chrome 启动时保留一个不属于任何 Session 的空白页。Chrome 意外退出时，服务端回收旧进程组、结束其下所有 Session；自动重启前重新读取 Profile，只启动仍存在且已启用的实例，应用最新代理设置。
+- VNC 与浏览器分别判断就绪。CDP 已就绪但 VNC 不可用时，Profile 保持 `running`，管理 API 的 `vncError` 说明原因；管理界面禁用 VNC 按钮，VNC 接口返回 `503 vnc_unavailable`，其他浏览器命令仍可执行。
 - **子进程环境变量白名单**：启动 Chrome、Xvfb、x11vnc 和 `chrome-use` 时**禁止继承 `os.Environ()`**，必须仅注入最小白名单变量（`PATH`、`HOME`、`DISPLAY`、`LANG`、`TMPDIR`、`AGENT_BROWSER_SOCKET_DIR`、`CHROME_USE_NO_UPDATE_CHECK=1`、`CHROME_USE_AUTO_UPGRADE=0`、`AGENT_BROWSER_SITES_NO_AUTO_UPDATE=1`），严禁将 `CHROME_HUB_ADMIN_KEY` 等服务端密钥透传进子进程。
 - chrome-use 的状态按 Profile 隔离：每个 Profile 的 exec 使用独立的 `HOME=<data>/profiles/<id>/cu-home`，以及较短的 `AGENT_BROWSER_SOCKET_DIR=/run/chrome-hub/<短 id>`（Unix socket 路径上限 103 字节）。
 - 通过 Chrome 企业策略 `URLBlocklist: ["file://*"]`（写入镜像的 `/etc/opt/chrome/policies/managed/`）禁止打开本地文件。这条由 Chrome 自身执行，`script` 和 `batch` 也绕不过去。
@@ -86,8 +87,8 @@ chrome-hub-server（Go 单二进制 + SQLite，Docker 单机部署）
   - 执行期间每 10 秒发一行 `{"type":"keepalive"}`，防止网关空闲超时，也让 CLI 能区分“还在执行”和“连接已断”；
   - 结束时发一行 `{"type":"result","exitCode":0,"stdout":"...","stderr":"...","truncated":false,"artifacts":[...]}`。
 - stdout 和 stderr 各设上限（默认 8 MiB），超出部分截断并置 `truncated`。
-- 客户端断开**不会**终止已开始的命令，因为此时结果未知，强杀可能留下半完成的写操作。CLI 侧报 `action_outcome_unknown`，且不自动重试，与 chrome-use 语义一致。
-- 同一 Session 内的命令由 chrome-use daemon 串行执行，不同 Session 并行执行；**同一 Profile 内的下载类命令（`download` / `download-url` / `wait --download`）通过 Profile 级下载互斥锁串行**，避免并发调用 Chrome 全局 `Browser.setDownloadBehavior` 互相覆盖下载目录。
+- 客户端断开**不会**终止已开始的命令。CLI 不跟随执行请求的重定向；只有确认请求尚未发送或服务端明确拒绝时才能按错误类型判断是否可重试。首个响应头前断连、网关无法确认结果、响应流中断或结果帧缺少 `exitCode` / `truncated` 均按 `action_outcome_unknown` 处理，`retryable: false`，先核对实际状态。
+- 同一 Session 从文件快照到执行、产物比对串行处理，不同 Session 并行执行；**同一 Profile 内的下载类命令（`download` / `download-url` / `wait --download`）通过 Profile 级下载互斥锁串行**，避免并发调用 Chrome 全局 `Browser.setDownloadBehavior` 互相覆盖下载目录。
 
 ### 4.3 参数守卫与安全模型
 
@@ -116,7 +117,8 @@ chrome-hub-server（Go 单二进制 + SQLite，Docker 单机部署）
 | 空闲超时：默认 30 分钟，执行中的命令持续续期 | 在服务端执行 `chrome-use --session <name> close`，然后同上 |
 | Profile 停止、重启或 Chrome 崩溃 | 结束其下全部 Session |
 
-- 会话状态只保存在内存中（见 §2 的重启说明）。
+- 会话状态只保存在内存中。关闭或重置后，工作目录的保留截止时间写入会话根目录的标记文件。停止有执行或上传进行中的 Session，或在旧 Session 仍在关闭时复用名称，返回可重试的 `409 profile_busy`。保留期内可以继续下载，直到同名 Session 重建；已打开的下载可读完。
+- 到期或同名重建时，先将旧目录原子改名，再异步清理隔离目录，避免旧清理任务删除新文件。服务启动时只恢复待清理目录，不恢复 Session，不延长已记录的期限。异常中断时仍为活跃的目录从首次恢复起保留 10 分钟。升级前无标记的目录只在 Profile 已登记、标识合法且会话根仅有一个真实 `work/` 子目录时按旧布局接管；不符合条件的目录保留原状。
 
 ### 4.5 文件透明传输
 
@@ -126,9 +128,9 @@ chrome-hub-server（Go 单二进制 + SQLite，Docker 单机部署）
 |---|---|---|
 | 输入 | `upload <sel> <files...>`、`eval/fill/keyboard inserttext --file`、`script <file>`、`teach replay <file>`、`state load <path>`、`cookies set --curl <file>`、`diff screenshot/snapshot --baseline <file>` | 计算 sha256，`PUT .../files/in/{sha256}` 上传（幂等，同一文件只传一次）；把参数改写成 `in/<sha256>/<文件名>` |
 | 标准输入 | `--stdin`、`script -` | 读取本机 stdin，放进请求的 `stdin` 字段 |
-| 输出 | `download <sel> <path>`、`download-url <url> [path]`、`wait --download [path]`、`screenshot [sel] [path]`、`pdf <path>`、`state save <path>`、`network har stop [path]`、`record start/stop/restart [path]`、`trace start/stop [path]`、`canvas capture [sel] [path]`、`diff screenshot --output <file>`、`--with-screenshot <path>` | 把参数改写成 `out/<序号>/<文件名>`，记下“服务端路径 → 本机路径”的映射 |
+| 输出 | `download <sel> <path>`、`download-url <url> [path]`、`wait --download [path]`、`screenshot [sel] [path]`、`pdf <path>`、`state save <path>`、`network har stop [path]`、`record start/stop/restart [path]`、`trace start/stop [path]`、`canvas capture [sel] [path]`、`diff screenshot --output <file>`、`--with-screenshot <path>` | 把参数改写成 `out/exec-<请求标识>/<序号>/<文件名>`，记下“服务端路径 → 本机路径”的映射。`record` 跨命令比较路径，保留稳定的 `out/<序号>/<文件名>` |
 
-- **回传**：exec 执行前服务端先快照工作目录（不含 `in/`）的 `(path, size, mtime_ns)`；exec 结束后，服务端把新增、变化以及本次请求中显式映射的输出文件纳入 `artifacts`（相对路径、大小、sha256）。CLI 逐个调用 `GET .../files/{path}`（支持 Range 续传）：先写 `<目标>.part`，校验 sha256 后原子改名。有映射的写回原本机路径；没有映射的（如 `script` 里 `cu.screenshot('a.png')` 生成的）默认写到本机 cwd 下的相对路径（若目标已存在则不静默覆盖，自动加唯一后缀或由显式映射控制）。
+- **回传**：exec 执行前服务端先快照工作目录（不含 `in/`）的 `(path, size, mtime_ns)`；仅当命令退出码为 0，服务端才将新增或变化的文件纳入 `artifacts`（相对路径、大小、sha256）。`out/exec-` 下只回传本次请求显式指定的文件，排除其他请求晚到的产物。CLI 遇到命令失败不回传，截图、PDF、下载等同步命令缺少指定产物时报告交付失败。CLI 逐个调用 `GET .../files/{path}`（支持 Range 续传）：先写 `<目标>.part`，校验大小和 SHA-256 后原子改名，缺少有效摘要时拒绝交付。有映射的写回原本机路径；没有映射的（如 `script` 里 `cu.screenshot('a.png')` 生成的）默认写到本机 cwd 下的相对路径（若目标已存在则不静默覆盖，自动加唯一后缀或由显式映射控制）。
 - **下载超时与 `wait --download` 对齐（压测发现）**：上游 `chrome-use` 当前 `handle_download` 硬编码 30 秒超时、`handle_waitfordownload` 未设下载目录也未搬运文件、`client_overall_ceiling` 默认 180 秒。服务端先通过 Profile 级下载锁避免目录竞争，并在 `fengwk/chrome-use` fork 中一并修复上述 3 项（支持 `--timeout`、`wait --download` 落盘到目标路径、放宽大下载整体超时上限）并提上游 PR。
 - `screenshot` 和 `canvas capture` 的位置参数既可能是选择器也可能是路径。CLI 按 chrome-use 自己的判定规则区分（`cli/src/commands.rs` 的 `screenshot_arg_is_image_path` 及单参数判定），并在单元测试中固定这些用例。
 - 每个 Session 的工作目录默认配额 2 GiB，超出时 exec 返回 `quota_exceeded`。
@@ -142,13 +144,14 @@ chrome-hub-server（Go 单二进制 + SQLite，Docker 单机部署）
 
 ### 4.7 chrome-hub-cli
 
-- 用法：`chrome-hub-cli [--browser <id>] [--session <name>] <chrome-use 参数...>`。stdout、stderr 和退出码原样转发。`--browser` 和 `--session` 可以出现在参数任意位置（与 chrome-use 的全局 flag 一致），遇到 `--` 后停止识别。
+- 用法：`chrome-hub-cli [--browser <id>] [--session <name>] <chrome-use 参数...>`。远端输出完整且文件回传无误时，stdout、stderr 和退出码原样转发。`--browser` 和 `--session` 可以出现在参数任意位置（与 chrome-use 的全局 flag 一致），遇到 `--` 后停止识别。
 - 解析优先级：
   - Profile：`--browser` > `CHROME_HUB_BROWSER` > 配置文件 > 唯一授权的 Profile。有多个授权 Profile 且未指定时，报错并列出可选项。
   - Session：`--session` > `CHROME_HUB_SESSION` > `AGENT_BROWSER_SESSION` > `default`。多个 Agent 共用一个 Profile 时，必须各自指定 Session。
 - 连接配置：`CHROME_HUB_URL`、`CHROME_HUB_KEY`，或 `~/.chrome-hub/config.json`（`url`、`key`、`browser`）。命令行参数优先于环境变量，环境变量优先于文件。
 - hub 自己实现的命令：`browsers`（别名 `list`）、`session list`、`session stop <name>`、`status`（连通性、服务端版本、Key 摘要）、`--version`。
-- CLI 自身产生的错误沿用 chrome-use 格式：带 `--json` 时向 stdout 输出 `{"success":false,"error","code","retryable"}`，否则向 stderr 输出一行文字。退出码：用法错误为 2，其他失败为 1。
+- CLI 自身产生的错误沿用 chrome-use 格式：带 `--json` 时向 stdout 输出一个包含 `success: false`、`error`、`code`、`retryable` 的对象，否则向 stderr 输出一行文字。用法错误退出 2，其他本地错误退出 1。
+- 远端已执行但输出截断（`output_truncated`）或产物回传失败（`artifact_download_failed` 等）时，CLI 非零退出，保留远端非零退出码。`--json` 仅返回一个错误对象，附 `remoteExitCode` 和 `truncated`，不拼接远端 stdout，不建议自动重跑命令。
 - 跨平台单二进制，自身不保存状态，不运行后台进程。
 
 ### 4.8 鉴权

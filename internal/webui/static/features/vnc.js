@@ -475,15 +475,20 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
         syncControls();
 
         try {
-          await api.restartBrowser(profile.id);
+          const result = await api.restartBrowser(profile.id);
           if (onRefresh) {
             onRefresh({ silent: true }).catch(() => {});
           }
           if (closed) return;
-          showToast(`已重启 ${profile.id}，正在重连 VNC`, "ok");
           restarting = false;
           setBtnContent(restartBtn, createIcon("refresh", "icon icon-sm"), "重启浏览器");
           syncControls();
+          if (result?.browser?.vncError) {
+            setStatus("VNC 不可用", "warn");
+            showOverlay("Chrome 已重启，VNC 不可用", result.browser.vncError, { loading: false });
+            return;
+          }
+          showToast(`已重启 ${profile.id}，正在重连 VNC`, "ok");
           await connect({ retryOnce: true });
         } catch (err) {
           if (closed) return;

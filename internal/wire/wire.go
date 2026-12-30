@@ -9,20 +9,23 @@ import (
 
 // Stable machine-readable error codes aligned with chrome-use conventions.
 const (
-	CodeInvalidRequest       = "invalid_request"
-	CodeFlagNotAllowed       = "flag_not_allowed"
-	CodeCommandNotAllowed    = "command_not_allowed"
-	CodePathNotAllowed       = "path_not_allowed"
-	CodeUnauthorized         = "unauthorized"
-	CodeForbidden            = "forbidden"
-	CodeNotFound             = "not_found"
-	CodeProfileBusy          = "profile_busy"
-	CodeProfileNotRunning    = "profile_not_running"
-	CodeQuotaExceeded        = "quota_exceeded"
-	CodeNotImplemented       = "not_implemented"
-	CodeInternalError        = "internal_error"
-	CodeActionOutcomeUnknown = "action_outcome_unknown"
-	CodeHubUnreachable       = "hub_unreachable"
+	CodeInvalidRequest         = "invalid_request"
+	CodeFlagNotAllowed         = "flag_not_allowed"
+	CodeCommandNotAllowed      = "command_not_allowed"
+	CodePathNotAllowed         = "path_not_allowed"
+	CodeUnauthorized           = "unauthorized"
+	CodeForbidden              = "forbidden"
+	CodeNotFound               = "not_found"
+	CodeProfileBusy            = "profile_busy"
+	CodeProfileNotRunning      = "profile_not_running"
+	CodeVNCUnavailable         = "vnc_unavailable"
+	CodeQuotaExceeded          = "quota_exceeded"
+	CodeNotImplemented         = "not_implemented"
+	CodeInternalError          = "internal_error"
+	CodeActionOutcomeUnknown   = "action_outcome_unknown"
+	CodeHubUnreachable         = "hub_unreachable"
+	CodeOutputTruncated        = "output_truncated"
+	CodeArtifactDownloadFailed = "artifact_download_failed"
 )
 
 // ErrorEnvelope matches the chrome-use structured failure envelope so agents
@@ -32,6 +35,10 @@ type ErrorEnvelope struct {
 	Error     string `json:"error"`
 	Code      string `json:"code"`
 	Retryable bool   `json:"retryable"`
+
+	// Set when the remote exec completed but its output or artifact delivery failed.
+	RemoteExitCode *int  `json:"remoteExitCode,omitempty"`
+	Truncated      *bool `json:"truncated,omitempty"`
 }
 
 // NewError constructs a failure ErrorEnvelope.
@@ -129,6 +136,27 @@ func (e ExecEvent) MarshalJSON() ([]byte, error) {
 	}
 	type resultAlias ExecEvent
 	return json.Marshal(resultAlias(e))
+}
+
+// DecodeExecEvent distinguishes an explicit successful result from missing or
+// null status fields. Keepalives carry neither field.
+func DecodeExecEvent(line []byte) (ExecEvent, error) {
+	var frame struct {
+		ExecEvent
+		ExitCode  *int  `json:"exitCode"`
+		Truncated *bool `json:"truncated"`
+	}
+	if err := json.Unmarshal(line, &frame); err != nil {
+		return ExecEvent{}, err
+	}
+	if frame.Type == ExecEventResult {
+		if frame.ExitCode == nil || frame.Truncated == nil {
+			return ExecEvent{}, fmt.Errorf("exec result missing exitCode or truncated")
+		}
+		frame.ExecEvent.ExitCode = *frame.ExitCode
+		frame.ExecEvent.Truncated = *frame.Truncated
+	}
+	return frame.ExecEvent, nil
 }
 
 // ValidateIdentifier validates a browser profile ID or session name.

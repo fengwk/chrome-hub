@@ -23,6 +23,7 @@ type adminBrowserView struct {
 	AppliedProxy   string           `json:"appliedProxy"`
 	Status         string           `json:"status"`
 	LastError      string           `json:"lastError,omitempty"`
+	VNCError       string           `json:"vncError,omitempty"`
 	Load           wire.BrowserLoad `json:"load"`
 }
 
@@ -212,7 +213,10 @@ func (s *Server) handleAdminDeleteBrowser(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if s.deps.Runtime != nil {
-		_ = s.deps.Runtime.Stop(r.Context(), id)
+		if err := s.deps.Runtime.Stop(r.Context(), id); err != nil {
+			writeError(w, http.StatusInternalServerError, wire.NewError(wire.CodeInternalError, err.Error(), false))
+			return
+		}
 	}
 	if err := s.deps.Store.DeleteProfile(r.Context(), id); err != nil {
 		writeStoreError(w, err)
@@ -240,7 +244,7 @@ func (s *Server) handleAdminStartBrowser(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if _, err := s.deps.Runtime.Start(r.Context(), p); err != nil {
-		if errors.Is(err, runtime.ErrProfileStarting) {
+		if errors.Is(err, runtime.ErrProfileStarting) || errors.Is(err, runtime.ErrProfileBusy) {
 			writeError(w, http.StatusConflict, wire.NewError(wire.CodeProfileBusy, err.Error(), true))
 			return
 		}
@@ -526,16 +530,11 @@ func (s *Server) resolveDefaultProxy(ctx context.Context) string {
 }
 
 func (s *Server) buildAdminBrowserView(r *http.Request, p store.Profile, defaultProxy string) adminBrowserView {
-	status := runtime.StatusStopped
-	lastErr := ""
-	appliedProxy := ""
+	info := runtime.InstanceInfo{Status: runtime.StatusStopped}
 	var metrics runtime.Metrics
 	if s.deps.Runtime != nil {
-		info := s.deps.Runtime.Status(p.ID)
-		status = info.Status
-		lastErr = info.LastError
-		appliedProxy = info.AppliedProxy
-		if status == runtime.StatusRunning {
+		info = s.deps.Runtime.Status(p.ID)
+		if info.Status == runtime.StatusRunning {
 			metrics = s.deps.Runtime.SampleMetrics(r.Context(), p.ID)
 		}
 	}
@@ -549,9 +548,10 @@ func (s *Server) buildAdminBrowserView(r *http.Request, p store.Profile, default
 	return adminBrowserView{
 		Profile:        p,
 		EffectiveProxy: store.ResolveEffectiveProxy(p.Proxy, defaultProxy),
-		AppliedProxy:   appliedProxy,
-		Status:         status,
-		LastError:      lastErr,
+		AppliedProxy:   info.AppliedProxy,
+		Status:         info.Status,
+		LastError:      info.LastError,
+		VNCError:       info.VNCError,
 		Load: wire.BrowserLoad{
 			Sessions:    activeSessions,
 			MaxSessions: p.MaxSessions,
