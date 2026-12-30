@@ -67,6 +67,39 @@ func awaitCleanupTest[T any](t *testing.T, ch <-chan T) T {
 	}
 }
 
+func TestDefaultWorkDirRetentionStartsAtRelease(t *testing.T) {
+	m, advance := cleanupManager(t, &fakeRunner{})
+	path := seedCleanupFile(t, m, "job")
+	advance(30 * time.Second) // File creation and last activity precede release.
+	if err := m.Delete(t.Context(), "work", "job"); err != nil {
+		t.Fatal(err)
+	}
+	if m.ActiveCount("work") != 0 {
+		t.Fatal("retained files must not occupy a session slot")
+	}
+	m.Close()
+	advance(12*time.Hour - time.Second)
+	restarted := NewManager(m.cfg, m.runtime, nil, nil, WithRunner(&fakeRunner{}), WithClock(m.now))
+	defer restarted.Close()
+	restarted.reapOnce()
+	file, err := restarted.OpenDownloadFile("work", "job", "result")
+	if err != nil {
+		t.Fatalf("download before the 12-hour deadline: %v", err)
+	}
+	file.File.Close()
+
+	// Neither a restart nor a download extends the original deadline.
+	advance(time.Second)
+	if file, err := restarted.OpenDownloadFile("work", "job", "result"); err == nil {
+		file.File.Close()
+		t.Fatal("download still available at the 12-hour deadline")
+	}
+	restarted.reapOnce()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("workdir not reclaimed at deadline: %v", err)
+	}
+}
+
 func TestReapKeepsRecreatedWorkDir(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	runner := &fakeRunner{fn: func(_ context.Context, req RunRequest) (RunResult, error) {
@@ -82,7 +115,7 @@ func TestReapKeepsRecreatedWorkDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedCleanupFile(t, m, "idle")
-	advance(11 * time.Minute)
+	advance(m.cfg.WorkDirRetention + time.Minute)
 	done := make(chan struct{})
 	go func() { defer close(done); m.reapOnce() }()
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -195,7 +228,7 @@ func TestDeleteReservesNameUntilBrowserCloseReturns(t *testing.T) {
 	defer unblock()
 	awaitCleanupTest(t, entered)
 	m.ResetProfile("work")
-	advance(11 * time.Minute)
+	advance(m.cfg.WorkDirRetention + time.Minute)
 	m.reapOnce()
 	if _, err := os.Stat(p); err != nil {
 		t.Fatalf("workdir removed while close uses it: %v", err)
@@ -267,7 +300,7 @@ func TestCleanupRetriesIsolationAndRecoversQuarantine(t *testing.T) {
 	if err := os.WriteFile(extra, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	advance(11 * time.Minute)
+	advance(m.cfg.WorkDirRetention + time.Minute)
 	m.reapOnce()
 	requireCleanupRetry(t, cleanupExec(m, "same"))
 	if b, err := os.ReadFile(p); err != nil || string(b) != "same" {
@@ -487,7 +520,7 @@ func TestUploadPinsGenerationThroughReset(t *testing.T) {
 	}
 	requireCleanupRetry(t, m.Delete(context.Background(), "work", "same"))
 	m.ResetProfile("work")
-	advance(11 * time.Minute)
+	advance(m.cfg.WorkDirRetention + time.Minute)
 	m.reapOnce()
 	if m.ActiveCount("work") != 0 {
 		t.Fatal("reset did not remove active session")

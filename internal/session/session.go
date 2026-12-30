@@ -22,7 +22,7 @@ import (
 
 const (
 	defaultKeepaliveInterval = 10 * time.Second
-	defaultWorkDirRetention  = 10 * time.Minute
+	defaultWorkDirRetention  = 12 * time.Hour
 	defaultReapInterval      = 30 * time.Second
 	closeCommandTimeout      = 15 * time.Second
 )
