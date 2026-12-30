@@ -617,6 +617,44 @@ export function renderProfilesView(container, { browsers, sessions, defaultProxy
   container.appendChild(wrap);
 }
 
+function makeProfileTags(tags) {
+  const row = document.createElement("div");
+  row.className = "profile-tags";
+  const visibleLimit = 3;
+  for (const tag of tags.slice(0, visibleLimit)) {
+    const chip = document.createElement("span");
+    chip.className = "profile-tag";
+    chip.textContent = tag;
+    chip.title = tag;
+    row.appendChild(chip);
+  }
+  if (tags.length > visibleLimit) {
+    const more = makeButton(`+${tags.length - visibleLimit}`, "profile-tag profile-tag-more", () => {
+      const title = "Profile 标签";
+      const modal = openModal({
+        title,
+        renderBody(body) {
+          const list = document.createElement("ul");
+          list.className = "profile-tag-list";
+          for (const tag of tags) {
+            const item = document.createElement("li");
+            item.textContent = tag;
+            list.appendChild(item);
+          }
+          body.appendChild(list);
+        },
+        onClose: () => more.focus(),
+      });
+      modal?.panel.setAttribute("aria-label", title);
+      modal?.panel.querySelector("button").focus();
+    }, { title: tags.join("\n") });
+    more.setAttribute("aria-label", `查看全部 ${tags.length} 个标签`);
+    more.setAttribute("aria-haspopup", "dialog");
+    row.appendChild(more);
+  }
+  return row;
+}
+
 function renderProfileCard(p, ctx) {
   const { onRefresh } = ctx;
   const busyAction = busyProfiles.get(p.id) || (["starting", "stopping"].includes(p.status) ? p.status : "");
@@ -640,50 +678,38 @@ function renderProfileCard(p, ctx) {
   const card = document.createElement("article");
   card.className = isBusy ? "profile-card is-busy" : "profile-card";
 
+  const heading = document.createElement("div");
+  heading.className = "profile-heading";
   const head = document.createElement("div");
   head.className = "profile-head";
-  const identity = document.createElement("div");
-  identity.className = "profile-identity";
 
   const name = document.createElement("h3");
   name.className = "profile-name";
   name.textContent = p.name || p.id;
-  name.title = p.name || p.id;
-  identity.appendChild(name);
-
-  if (p.name && p.name !== p.id) {
-    const idLine = document.createElement("div");
-    idLine.className = "profile-id";
-    idLine.textContent = p.id;
-    identity.appendChild(idLine);
-  }
-
+  name.title = name.textContent;
   const badge = isBusy
     ? makeBadge(BUSY_LABELS[busyAction] || "处理中...", "warn")
     : makeBadge(p.status, statusTone(p.status));
-  head.append(identity, badge);
-  card.appendChild(head);
+  head.append(name, badge);
 
+  const subinfo = document.createElement("div");
+  subinfo.className = "profile-subinfo";
+  if (p.name && p.name !== p.id) {
+    const id = document.createElement("span");
+    id.className = "profile-id";
+    id.textContent = p.id;
+    id.title = p.id;
+    subinfo.appendChild(id);
+  }
   if (p.description) {
-    const desc = document.createElement("p");
+    const desc = document.createElement("span");
     desc.className = "profile-desc";
     desc.textContent = p.description;
     desc.title = p.description;
-    card.appendChild(desc);
+    subinfo.appendChild(desc);
   }
-
-  if (p.tags && p.tags.length > 0) {
-    const tagRow = document.createElement("div");
-    tagRow.className = "profile-tags";
-    for (const t of p.tags) {
-      const chip = document.createElement("span");
-      chip.className = "profile-tag";
-      chip.textContent = t;
-      chip.title = t;
-      tagRow.appendChild(chip);
-    }
-    card.appendChild(tagRow);
-  }
+  heading.append(head, subinfo, makeProfileTags(p.tags || []));
+  card.appendChild(heading);
 
   const load = p.load || { sessions: 0, maxSessions: p.maxSessions, tabs: 0, memoryMb: 0 };
   const loadGrid = document.createElement("div");
@@ -817,6 +843,7 @@ function makeLoadCell(label, value) {
   const v = document.createElement("div");
   v.className = "load-cell-value";
   v.textContent = value;
+  v.title = value;
   cell.append(l, v);
   return cell;
 }
