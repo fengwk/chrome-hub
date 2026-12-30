@@ -28,7 +28,7 @@ export class APIError extends Error {
   }
 }
 
-async function request(method, path, body, { auth = true, adminKey = "" } = {}) {
+async function request(method, path, body, { auth = true, adminKey = "", signal } = {}) {
   const headers = {};
   if (auth) {
     const key = adminKey || getStoredAdminKey();
@@ -36,7 +36,7 @@ async function request(method, path, body, { auth = true, adminKey = "" } = {}) 
       headers["Authorization"] = `Bearer ${key}`;
     }
   }
-  const init = { method, headers };
+  const init = { method, headers, signal };
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -73,7 +73,8 @@ export const api = {
   stopBrowser: (id) => request("POST", `/v1/admin/browsers/${encodeURIComponent(id)}/stop`),
   restartBrowser: (id) => request("POST", `/v1/admin/browsers/${encodeURIComponent(id)}/restart`),
 
-  issueVNCTicket: (id) => request("POST", `/v1/admin/browsers/${encodeURIComponent(id)}/vnc/ticket`),
+  issueVNCTicket: (id, { signal } = {}) =>
+    request("POST", `/v1/admin/browsers/${encodeURIComponent(id)}/vnc/ticket`, undefined, { signal }),
 
   listSessions: (browser = "") => {
     const q = browser ? `?browser=${encodeURIComponent(browser)}` : "";

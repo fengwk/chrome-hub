@@ -14,22 +14,26 @@ function setBtnContent(btn, iconOrSpinner, label) {
 
 const DEFAULT_VNC_WIDTH = 1920;
 const DEFAULT_VNC_HEIGHT = 1080;
+const VNC_CONNECT_TIMEOUT_MS = 60_000;
 
 export function openVNCViewer(profile, { onRefresh } = {}) {
-  let rfb = null;
+  let attempt = null;
   let closed = false;
   let restarting = false;
-  let connecting = false;
   let fbWidth = DEFAULT_VNC_WIDTH;
   let fbHeight = DEFAULT_VNC_HEIGHT;
   let cleanupListeners = null;
 
-  const disconnect = () => {
-    if (rfb) {
-      const prev = rfb;
-      rfb = null;
+  const disconnect = ({ alreadyDisconnected = false } = {}) => {
+    const previous = attempt;
+    attempt = null;
+    if (!previous) return;
+    window.clearTimeout(previous.timer);
+    previous.controller?.abort();
+    previous.removeListeners?.();
+    if (previous.client && !alreadyDisconnected) {
       try {
-        prev.disconnect();
+        previous.client.disconnect();
       } catch {
         // Ignore disconnect race.
       }
@@ -90,7 +94,7 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
       const restartBtn = document.createElement("button");
       restartBtn.type = "button";
       restartBtn.className = "btn btn-sm";
-      restartBtn.title = "重启此 Profile 的 Chrome 实例并自动重连";
+      restartBtn.title = "重启此 Profile 的 Chrome 实例并重新连接 VNC";
       setBtnContent(restartBtn, createIcon("refresh", "icon icon-sm"), "重启浏览器");
 
       const reconnectBtn = document.createElement("button");
@@ -113,8 +117,8 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
       setBtnContent(clipSendBtn, createIcon("send", "icon icon-sm"), "发送");
 
       const sendClipboard = () => {
-        if (!rfb || !clipInput.value) return;
-        rfb.clipboardPasteFrom(clipInput.value);
+        if (!attempt?.connected || !clipInput.value) return;
+        attempt.client.clipboardPasteFrom(clipInput.value);
         showToast("已写入远端剪贴板（在远端页面按 Ctrl+V 粘贴）", "ok");
       };
 
@@ -178,9 +182,8 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
       const shouldPinTopbar = () =>
         pointerInTopbar ||
         topbar.contains(document.activeElement) ||
-        connecting ||
         restarting ||
-        !rfb;
+        !attempt?.connected;
 
       const clearHideTimer = () => {
         if (hideBarTimer) {
@@ -360,11 +363,12 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
         overlay.classList.add("hidden");
       };
 
+      const isBusy = () => restarting || (attempt !== null && !attempt.connected);
       const syncControls = () => {
-        const busy = restarting || connecting;
+        const busy = isBusy();
         restartBtn.disabled = busy;
         reconnectBtn.disabled = busy;
-        clipSendBtn.disabled = restarting || !rfb;
+        clipSendBtn.disabled = restarting || !attempt?.connected;
         if (isFullscreen()) {
           if (shouldPinTopbar()) {
             revealTopbar();
@@ -382,100 +386,106 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
         }
       });
 
-      const connect = async ({ retryOnce = false } = {}) => {
-        if (closed || restarting) return;
-        connecting = true;
+      const connect = async () => {
+        if (closed || isBusy()) return;
         disconnect();
-        stage.innerHTML = "";
+        stage.replaceChildren();
+        const current = { controller: new AbortController(), connected: false };
+        attempt = current;
+        const deadline = performance.now() + VNC_CONNECT_TIMEOUT_MS;
+
+        const fail = (status, detail = "", { tone = "danger", alreadyDisconnected = false } = {}) => {
+          if (attempt !== current) return;
+          disconnect({ alreadyDisconnected });
+          setBtnContent(reconnectBtn, createIcon("plug", "icon icon-sm"), "重连");
+          setStatus(status, tone);
+          showOverlay(`VNC ${status}`, detail, { loading: false, retryAction: true });
+          syncControls();
+        };
+        const timeout = (alreadyDisconnected = false) =>
+          fail("连接超时", "60 秒内未能建立连接", { alreadyDisconnected });
+        const checkCurrent = (alreadyDisconnected = false) => {
+          if (attempt !== current) return false;
+          // Reject callbacks after the deadline even if the timeout task has not run yet.
+          if (!current.connected && performance.now() >= deadline) {
+            timeout(alreadyDisconnected);
+            return false;
+          }
+          return true;
+        };
+        current.timer = window.setTimeout(() => {
+          if (!current.connected) timeout();
+        }, VNC_CONNECT_TIMEOUT_MS);
         setBtnContent(reconnectBtn, createSpinner(), "连接中...");
         setStatus("连接中...", "warn");
         showOverlay("正在建立 VNC 连接...", "获取一次性票据并握手");
         syncControls();
 
         try {
-          const resp = await api.issueVNCTicket(profile.id);
-          if (closed || restarting) return;
+          const resp = await api.issueVNCTicket(profile.id, { signal: current.controller.signal });
+          if (!checkCurrent()) return;
+          current.controller = null;
 
           const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
           const wsURL = `${scheme}//${window.location.host}/v1/admin/browsers/${encodeURIComponent(profile.id)}/vnc?ticket=${encodeURIComponent(resp.ticket)}`;
 
           const client = new RFB(stage, wsURL, { wsProtocols: ["binary"] });
-          rfb = client;
+          current.client = client;
           client.scaleViewport = true;
           client.resizeSession = false;
           client.focusOnClick = true;
           client.background = "transparent";
 
-          client.addEventListener("connect", () => {
-            if (closed || rfb !== client) return;
-            connecting = false;
+          const onConnect = () => {
+            if (!checkCurrent()) return;
+            current.connected = true;
+            window.clearTimeout(current.timer);
             setBtnContent(reconnectBtn, createIcon("plug", "icon icon-sm"), "重连");
             setStatus("已连接", "ok");
             hideOverlay();
             syncCanvasDimensions();
             syncStageSize();
             syncControls();
-          });
-
-          client.addEventListener("disconnect", (ev) => {
-            if (closed || rfb !== client) return;
-            rfb = null;
-            connecting = false;
-            setBtnContent(reconnectBtn, createIcon("plug", "icon icon-sm"), "重连");
-            const clean = Boolean(ev && ev.detail && ev.detail.clean);
-            if (!restarting) {
-              setStatus(clean ? "已断开" : "连接中断", clean ? "muted" : "danger");
-              showOverlay(
-                clean ? "VNC 会话已断开" : "VNC 连接中断",
-                "可点击重连或重启浏览器恢复画面",
-                { loading: false, retryAction: true },
-              );
-            }
-            syncControls();
-          });
-
-          client.addEventListener("clipboard", (ev) => {
-            if (rfb !== client) return;
-            if (ev && ev.detail && typeof ev.detail.text === "string") {
+          };
+          const onDisconnect = (ev) => {
+            if (!checkCurrent(true)) return;
+            const clean = current.connected && ev.detail?.clean;
+            const status = clean ? "已断开" : current.connected ? "连接中断" : "连接失败";
+            fail(status, "", { tone: clean ? "muted" : "danger", alreadyDisconnected: true });
+          };
+          const onClipboard = (ev) => {
+            if (attempt !== current || !current.connected) return;
+            if (typeof ev.detail?.text === "string") {
               clipInput.value = ev.detail.text;
             }
-          });
+          };
+          client.addEventListener("connect", onConnect);
+          client.addEventListener("disconnect", onDisconnect);
+          client.addEventListener("clipboard", onClipboard);
+          current.removeListeners = () => {
+            client.removeEventListener("connect", onConnect);
+            client.removeEventListener("disconnect", onDisconnect);
+            client.removeEventListener("clipboard", onClipboard);
+          };
         } catch (err) {
-          if (closed || restarting) return;
-          if (retryOnce) {
-            await new Promise((r) => window.setTimeout(r, 900));
-            if (!closed && !restarting) {
-              connecting = false;
-              await connect({ retryOnce: false });
-              return;
-            }
-          }
-          connecting = false;
-          setBtnContent(reconnectBtn, createIcon("plug", "icon icon-sm"), "重连");
-          setStatus("连接失败", "danger");
-          showOverlay("VNC 连接失败", err.message || "请检查浏览器实例状态", {
-            loading: false,
-            retryAction: true,
-          });
-          showToast(`VNC 启动失败: ${err.message}`, "error");
-          syncControls();
+          if (!checkCurrent()) return;
+          fail("连接失败", err.message || "请检查浏览器实例状态");
         }
       };
 
       const restartBrowser = async () => {
-        if (closed || restarting) return;
+        if (closed || isBusy()) return;
         restarting = true;
-        connecting = false;
         disconnect();
-        stage.innerHTML = "";
+        stage.replaceChildren();
         setBtnContent(restartBtn, createSpinner(), "重启中...");
         setBtnContent(reconnectBtn, createIcon("plug", "icon icon-sm"), "重连");
         setStatus("重启中...", "warn");
-        showOverlay("正在重启 Chrome 实例...", "完成后将自动重新连接 VNC");
+        showOverlay("正在重启 Chrome 实例...", "完成后将重新连接 VNC");
         syncControls();
 
         try {
-          const result = await api.restartBrowser(profile.id);
+          await api.restartBrowser(profile.id);
           if (onRefresh) {
             onRefresh({ silent: true }).catch(() => {});
           }
@@ -483,13 +493,8 @@ export function openVNCViewer(profile, { onRefresh } = {}) {
           restarting = false;
           setBtnContent(restartBtn, createIcon("refresh", "icon icon-sm"), "重启浏览器");
           syncControls();
-          if (result?.browser?.vncError) {
-            setStatus("VNC 不可用", "warn");
-            showOverlay("Chrome 已重启，VNC 不可用", result.browser.vncError, { loading: false });
-            return;
-          }
           showToast(`已重启 ${profile.id}，正在重连 VNC`, "ok");
-          await connect({ retryOnce: true });
+          await connect();
         } catch (err) {
           if (closed) return;
           restarting = false;

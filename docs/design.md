@@ -74,7 +74,7 @@ chrome-hub-server（Go 单二进制 + SQLite，Docker 单机部署）
 - 启动 Chrome 前（确认该 Profile 无存活进程组后），先清理 `<chrome-profile>/SingletonLock`、`SingletonCookie`、`SingletonSocket` 残留文件，避免容器强杀或宿主机重启后 Chrome 报“profile in use”无法启动。
 - Chrome 参数只加必要项：`--user-data-dir`、`--remote-debugging-port`（默认只绑定 127.0.0.1）、`--proxy-server`（按 Profile 配置）、`--no-first-run`、`--no-default-browser-check`、窗口尺寸。**不加** `--no-sandbox`、`--enable-automation`、`--headless`，也**不加** `--enable-unsafe-swiftshader`（M0 实测确认：开启 SwiftShader 会触发 rebrowser `headless` 警告且拖慢软件合成点击）。
 - Chrome 启动时保留一个不属于任何 Session 的空白页。Chrome 意外退出时，服务端回收旧进程组、结束其下所有 Session；自动重启前重新读取 Profile，只启动仍存在且已启用的实例，应用最新代理设置。
-- VNC 与浏览器分别判断就绪。CDP 已就绪但 VNC 不可用时，Profile 保持 `running`，管理 API 的 `vncError` 说明原因；管理界面禁用 VNC 按钮，VNC 接口返回 `503 vnc_unavailable`，其他浏览器命令仍可执行。
+- Profile 以 CDP 就绪为准。启动和查询状态时不连接 VNC，不等待 RFB 握手。仅在端口分配失败、x11vnc 启动失败或进程退出时，管理 API 通过 `vncError` 记录原因，VNC 接口返回 `503 vnc_unavailable`，不影响 Chrome 和其他浏览器命令。
 - **子进程环境变量白名单**：启动 Chrome、Xvfb、x11vnc 和 `chrome-use` 时**禁止继承 `os.Environ()`**，必须仅注入最小白名单变量（`PATH`、`HOME`、`DISPLAY`、`LANG`、`TMPDIR`、`AGENT_BROWSER_SOCKET_DIR`、`CHROME_USE_NO_UPDATE_CHECK=1`、`CHROME_USE_AUTO_UPGRADE=0`、`AGENT_BROWSER_SITES_NO_AUTO_UPDATE=1`），严禁将 `CHROME_HUB_ADMIN_KEY` 等服务端密钥透传进子进程。
 - chrome-use 的状态按 Profile 隔离：每个 Profile 的 exec 使用独立的 `HOME=<data>/profiles/<id>/cu-home`，以及较短的 `AGENT_BROWSER_SOCKET_DIR=/run/chrome-hub/<短 id>`（Unix socket 路径上限 103 字节）。
 - 通过 Chrome 企业策略 `URLBlocklist: ["file://*"]`（写入镜像的 `/etc/opt/chrome/policies/managed/`）禁止打开本地文件。这条由 Chrome 自身执行，`script` 和 `batch` 也绕不过去。
@@ -191,6 +191,7 @@ chrome-hub-server（Go 单二进制 + SQLite，Docker 单机部署）
 | `--font-sans` | 正文字体 | `system-ui, -apple-system, sans-serif` | `system-ui, -apple-system, sans-serif` |
 | `--font-mono` | ID / 负载 / 代理 / 日志 | `ui-monospace, "JetBrains Mono", monospace` | `ui-monospace, "JetBrains Mono", monospace` |
 
+- **VNC 连接**：打开运行中 Profile 的 VNC 窗口时才尝试连接。一次建连（取票、WebSocket 和 RFB 握手）最多等待 60 秒，成功后不再受建连时限约束。失败或超时只在窗口内提示，可手动重连；不自动重试或重启 Chrome。关闭窗口取消本次连接。
 - **VNC 鉴权与安全**：浏览器 `WebSocket` 握手不支持自定义 `Authorization` 请求头，且不得将长期 Admin Key 放进 URL。管理页先调用 `POST /v1/admin/browsers/{browser}/vnc/ticket`（Admin Key 鉴权）换取 30 秒有效、单次消费、绑定该 Profile 的一次性 `ticket`，再通过同源 WebSocket `/v1/admin/browsers/{browser}/vnc?ticket=<once>` 连接；服务端校验并立即作废 ticket，同时通过 `CHROME_HUB_ALLOWED_ORIGINS` 校验反向代理来源，绝不暴露 5900 TCP 端口。
 - TLS 和对外访问控制由反向代理或网关负责。
 

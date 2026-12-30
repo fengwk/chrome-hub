@@ -343,8 +343,7 @@ func (m *Manager) GetRunning(profileID string) (InstanceInfo, error) {
 }
 
 func withVNCStatus(info InstanceInfo, handle ProcessHandle) InstanceInfo {
-	// Launcher's allocated port is not proof of readiness. Only a handle
-	// that confirms current availability can advertise it to consumers.
+	// The port is a connection target, not a handshake result.
 	if vnc, ok := handle.(interface{ VNCStatus() (int, string) }); ok && info.Status == StatusRunning {
 		info.VNCPort, info.VNCError = vnc.VNCStatus()
 	}

@@ -85,6 +85,7 @@ func (l *OSLauncher) Launch(ctx context.Context, spec LaunchSpec) (ProcessHandle
 		pg.vncError = fmt.Sprintf("start x11vnc: %v", err)
 	} else {
 		pg.vnc = vnc
+		pg.vncPort = spec.VNCPort
 		pg.aux = append(pg.aux, vnc)
 	}
 
@@ -118,13 +119,6 @@ func (l *OSLauncher) Launch(ctx context.Context, spec LaunchSpec) (ProcessHandle
 	}
 	if err := waitForCDPReady(ctx, spec.CDPPort, pg.chrome); err != nil {
 		return fail(err)
-	}
-	if pg.vnc != nil {
-		if err := waitForVNCReady(ctx, spec.VNCPort, pg.vnc); err != nil {
-			pg.vncError = err.Error()
-		} else {
-			pg.vncPort = spec.VNCPort
-		}
 	}
 	return pg, nil
 }

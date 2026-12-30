@@ -729,11 +729,10 @@ function renderProfileCard(p, ctx) {
   }
   card.appendChild(meta);
 
-  const vncError = isRunning && p.vncError;
-  if (p.lastError || vncError) {
+  if (p.lastError) {
     const errEl = document.createElement("div");
     errEl.className = "profile-error";
-    errEl.textContent = vncError ? `VNC 不可用：${vncError}` : p.lastError;
+    errEl.textContent = p.lastError;
     card.appendChild(errEl);
   }
 
@@ -743,8 +742,8 @@ function renderProfileCard(p, ctx) {
   actions.appendChild(
     makeButton("VNC", "btn btn-sm btn-primary", () => openVNCViewer(p, { onRefresh }), {
       icon: "monitor",
-      disabled: !isRunning || isBusy || Boolean(vncError),
-      title: vncError || "打开远程 VNC 桌面",
+      disabled: !isRunning || isBusy,
+      title: "打开远程 VNC 桌面",
     }),
   );
 
