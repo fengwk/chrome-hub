@@ -4,7 +4,9 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createSingleFileTarGz, extractFileFromTarGz } from '../src/archive.mjs';
 import { httpGet, resolveProxyUrl, shouldBypassProxy } from '../src/http.mjs';
@@ -42,6 +44,40 @@ function runNode(args, env) {
     child.on('close', (status) => resolve({ status, stdout, stderr }));
   });
 }
+
+test('wrapper preserves large JSON, stderr and exit status through slow pipes', async () => {
+  async function readSlowly(stream) {
+    const chunks = [];
+    for await (const chunk of stream) {
+      chunks.push(chunk);
+      await delay(5);
+    }
+    return Buffer.concat(chunks);
+  }
+
+  const tmp = makeTempDir();
+  try {
+    const env = { HOME: tmp, CHROME_HUB_BIN: process.execPath };
+    const expectedOut = Buffer.from(JSON.stringify({ text: '页面'.repeat(600000) }));
+    const expectedErr = Buffer.from('diagnostic'.repeat(110000));
+    for (const code of [0, 23]) {
+      const child = spawn(process.execPath, [WRAPPER_SCRIPT, '-e', `
+        process.stdout.write(JSON.stringify({ text: '页面'.repeat(600000) }));
+        process.stderr.write('diagnostic'.repeat(110000));
+        process.exitCode = ${code};
+      `], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const [[status], stdout, stderr] = await Promise.all([
+        once(child, 'close'), readSlowly(child.stdout), readSlowly(child.stderr),
+      ]);
+      assert.equal(status, code);
+      assert.deepEqual([stdout.length, stderr.length], [expectedOut.length, expectedErr.length]);
+      assert.ok(stdout.equals(expectedOut));
+      assert.ok(stderr.equals(expectedErr));
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
 test('resolveTargetAsset maps Linux, macOS, and Windows targets', () => {
   assert.deepEqual(resolveTargetAsset('linux', 'x64'), {

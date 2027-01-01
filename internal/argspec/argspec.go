@@ -1,7 +1,11 @@
 package argspec
 
 import (
+	"errors"
+	"net/url"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // ExecOutputPrefix reserves per-invocation output directories for mapped files.
@@ -81,6 +85,13 @@ type posTok struct {
 // Inspect finds all known chrome-use path-bearing arguments in argv.
 // It is the single source of truth shared by hubcli rewriting and server guards.
 func Inspect(argv []string) []PathArg {
+	paths, _ := InspectChecked(argv)
+	return paths
+}
+
+// InspectChecked rejects ambiguous upload arguments before any file transfer.
+func InspectChecked(argv []string) ([]PathArg, error) {
+	seenOrigin := false
 	var paths []PathArg
 	var positionals []posTok
 	var cmdIdx = -1
@@ -105,6 +116,23 @@ func Inspect(argv []string) []PathArg {
 		}
 		if tok == "--" {
 			afterDoubleDash = true
+			continue
+		}
+
+		// chrome-use parses this option only after the upload selector.
+		if cmd == "upload" && (tok == "--expect-origin" || strings.HasPrefix(tok, "--expect-origin=")) {
+			if len(positionals) < 2 || seenOrigin {
+				return nil, errors.New("--expect-origin must occur once after the upload selector")
+			}
+			seenOrigin = true
+			_, origin, inline := strings.Cut(tok, "=")
+			if !inline && i+1 < len(argv) {
+				i++
+				origin = argv[i]
+			}
+			if !validUploadOrigin(origin) {
+				return nil, errors.New("--expect-origin requires a plain HTTP(S) origin")
+			}
 			continue
 		}
 
@@ -168,7 +196,7 @@ func Inspect(argv []string) []PathArg {
 	}
 
 	if cmdIdx < 0 {
-		return paths
+		return paths, nil
 	}
 
 	// Map known subcommand path flags.
@@ -268,12 +296,29 @@ func Inspect(argv []string) []PathArg {
 		}
 	}
 
-	return paths
+	return paths, nil
+}
+
+// Mirror commands.rs upload_origin; leave canonicalization to chrome-use.
+func validUploadOrigin(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || strings.ContainsAny(raw, "?#") || strings.IndexFunc(raw, unicode.IsSpace) >= 0 ||
+		(u.EscapedPath() != "" && u.EscapedPath() != "/") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		_, err = strconv.ParseUint(port, 10, 16)
+	}
+	return err == nil
 }
 
 // Rewrite returns a copy of argv with every PathArg replaced using transform.
 func Rewrite(argv []string, transform func(PathArg) (string, error)) ([]string, error) {
-	hits := Inspect(argv)
+	hits, err := InspectChecked(argv)
+	if err != nil {
+		return nil, err
+	}
 	if len(hits) == 0 {
 		out := make([]string, len(argv))
 		copy(out, argv)

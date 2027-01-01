@@ -8,7 +8,7 @@
 - `scripts/src/http.mjs`：零依赖 HTTP(S) 下载客户端，原生支持 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` 代理与跨源重定向去凭据。
 - `scripts/src/archive.mjs`：纯 Node `.tar.gz` 解压器（不依赖系统外部 `tar` 命令）。
 
-正常调用不联网、不改系统 `PATH`；首次执行且本机未找到 `chrome-hub-cli` 时，自动下载到 `~/.chrome-hub/bin/chrome-hub-cli`（Windows 为 `%USERPROFILE%\.chrome-hub\bin\chrome-hub-cli.exe`）后直接执行原命令。
+业务命令连接指定的 Chrome Hub，不修改系统 `PATH`。服务端镜像内置官方 `chrome-use`，本机只需要 Hub 客户端，不需要浏览器扩展或 Native Messaging Host。首次执行且本机未找到 `chrome-hub-cli` 时，自动下载到 `~/.chrome-hub/bin/chrome-hub-cli`（Windows 为 `%USERPROFILE%\.chrome-hub\bin\chrome-hub-cli.exe`）后直接执行原命令。
 
 ## 连接服务端凭据配置
 
@@ -33,13 +33,15 @@ node "<skill-dir>/scripts/chrome-hub.mjs" browsers --json
 
 ## 常用维护命令
 
+升级服务端不会更新本机客户端。使用 `upload --expect-origin` 需要客户端与服务端均为 `v0.1.0-alpha.6` 或更新版本。可用 `--wrapper-status` 核对来源，再用 `--version --json` 查看客户端的 `data.version`，用 `status --json` 查看服务端的 `data.server.version`。`--wrapper-update` 更新缓存，不替换显式指定的 `CHROME_HUB_BIN`。
+
 ```bash
 # 查看当前解析到的二进制路径与缓存元数据（不触发下载）
 node "<skill-dir>/scripts/chrome-hub.mjs" --wrapper-status
 
 # 手动更新缓存中的 chrome-hub-cli（可指定 Tag）
 node "<skill-dir>/scripts/chrome-hub.mjs" --wrapper-update
-node "<skill-dir>/scripts/chrome-hub.mjs" --wrapper-update --version-tag v0.1.0-alpha.1
+node "<skill-dir>/scripts/chrome-hub.mjs" --wrapper-update --version-tag v0.1.0-alpha.6
 
 # 离线安装本地已下载的 .tar.gz 归档或本地编译的二进制
 node "<skill-dir>/scripts/chrome-hub.mjs" --wrapper-update --local /path/to/chrome-hub-cli-linux-amd64.tar.gz

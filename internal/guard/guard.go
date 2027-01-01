@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/fengwk/chrome-hub/internal/argspec"
@@ -81,6 +82,7 @@ var globalFlagRules = map[string]FlagRule{
 	"--force":             {Policy: FlagDeny},
 	"--no-choosebrowser":  {Policy: FlagDeny},
 	"--remember":          {Policy: FlagDeny},
+	"--no-tab-group":      {Policy: FlagDeny}, // extension relay only
 
 	// Allowed value-taking global flags.
 	"--headers":            {Policy: FlagAllow, TakesValue: true},
@@ -90,8 +92,6 @@ var globalFlagRules = map[string]FlagRule{
 	"--device":             {Policy: FlagAllow, TakesValue: true},
 	"--color-scheme":       {Policy: FlagAllow, TakesValue: true},
 	"--max-output":         {Policy: FlagAllow, TakesValue: true},
-	"--allowed-domains":    {Policy: FlagAllow, TakesValue: true},
-	"--action-policy":      {Policy: FlagAllow, TakesValue: true},
 	"--confirm-actions":    {Policy: FlagAllow, TakesValue: true},
 	"--settle-ms":          {Policy: FlagAllow, TakesValue: true},
 	"--screenshot-quality": {Policy: FlagAllow, TakesValue: true},
@@ -107,6 +107,8 @@ var globalFlagRules = map[string]FlagRule{
 	"--with-screenshot": {Policy: FlagPath, TakesValue: true},
 
 	// Denied value-taking global flags (host/process/profile boundaries).
+	"--allowed-domains": {Policy: FlagDeny, TakesValue: true}, // requires --launch
+	"--action-policy":   {Policy: FlagDeny, TakesValue: true}, // host policy file
 	"--session":         {Policy: FlagDeny, TakesValue: true},
 	"--browser":         {Policy: FlagDeny, TakesValue: true},
 	"--cdp":             {Policy: FlagDeny, TakesValue: true},
@@ -284,9 +286,10 @@ func ValidateExecArgv(argv []string) *wire.ErrorEnvelope {
 			continue
 		}
 
-		if strings.HasPrefix(tok, "-") && len(tok) > 1 && !strings.ContainsAny(tok, " \t\n\r") {
-			name, eqVal, hasEq := strings.Cut(tok, "=")
-			rule, known := globalFlagRules[name]
+		name, eqVal, hasEq := strings.Cut(tok, "=")
+		rule, known := globalFlagRules[name]
+		// An inline host path can contain spaces, unlike the flag name itself.
+		if strings.HasPrefix(tok, "-") && len(tok) > 1 && (rule.Policy == FlagDeny || !strings.ContainsAny(tok, " \t\n\r")) {
 			if known {
 				switch rule.Policy {
 				case FlagDeny:
@@ -380,6 +383,10 @@ func ValidateExecArgv(argv []string) *wire.ErrorEnvelope {
 
 	switch cmd {
 	case "tab", "tabs":
+		if slices.Contains(subTokens, "--all") || slices.Contains(positionals[1:], "--all") {
+			err := wire.NewError(wire.CodeCommandNotAllowed, `"tab list --all" spans sessions`, false)
+			return &err
+		}
 		if subcmd == "adopt" {
 			err := wire.NewError(wire.CodeCommandNotAllowed, `subcommand "tab adopt" is not allowed on chrome-hub`, false)
 			return &err
@@ -428,7 +435,12 @@ func ValidateExecArgv(argv []string) *wire.ErrorEnvelope {
 	}
 
 	// Validate all known command path arguments stay syntactically inside workdir.
-	for _, p := range argspec.Inspect(argv) {
+	paths, err := argspec.InspectChecked(argv)
+	if err != nil {
+		env := wire.NewError(wire.CodeInvalidRequest, err.Error(), false)
+		return &env
+	}
+	for _, p := range paths {
 		if pathErr := ValidateRelativePathSyntax(p.Value); pathErr != nil {
 			return pathErr
 		}

@@ -12,12 +12,58 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/fengwk/chrome-hub/internal/guard"
 	"github.com/fengwk/chrome-hub/internal/wire"
 )
+
+type uploadTransport func(*http.Request) (*http.Response, error)
+
+func (f uploadTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Exercise CLI parsing through server validation without opening a socket.
+func TestUploadOriginTransfer(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	var puts []string
+	var posted []string
+	client := &http.Client{Transport: uploadTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		body := `{"type":"result","exitCode":0,"truncated":false}`
+		if r.Method == http.MethodPut {
+			name := r.URL.Query().Get("name")
+			puts = append(puts, name)
+			body = `{"path":"in/abc/` + name + `"}`
+		} else {
+			var req wire.ExecRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatal(err)
+			}
+			posted = req.Argv
+			if err := guard.ValidateExecArgv(posted); err != nil {
+				t.Fatal(err.Error)
+			}
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	files := []string{"a", "--expect-origin"}
+	for _, name := range files {
+		if err := os.WriteFile(name, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	argv := []string{"--debug", "upload", "@e1", "a", "--expect-origin", "https://a.test", "--json", "--", "--expect-origin"}
+	code, stdout, stderr := runExecTest(t, client, "http://hub.test", dir, argv...)
+	want := slices.Clone(argv)
+	want[3], want[8] = "in/abc/a", "in/abc/--expect-origin"
+	if code != 0 || !slices.Equal(puts, files) || !slices.Equal(posted, want) {
+		t.Fatalf("exit=%d stdout=%s stderr=%s puts=%v argv=%v", code, stdout, stderr, puts, posted)
+	}
+}
 
 func TestOutputScopedPerExec(t *testing.T) {
 	planFor := func(argv ...string) transferPlan {

@@ -38,7 +38,12 @@ RUN set -eu; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/*; \
     google-chrome-stable --version; \
-    chrome-use --version
+    version="$(chrome-use --version)"; \
+    printf '%s\n' "$version"; \
+    printf '%s\n' "$version" | grep -Fx "chrome-use ${CHROME_USE_VERSION#v}"; \
+    chrome-use network --help | grep -F 'ws <start|read|stop>'; \
+    chrome-use network --help | grep -F 'sse <start|read|stop>'; \
+    chrome-use upload --help | grep -F -- '--expect-origin'
 
 # Enforce managed Chrome policy (blocks file:// even from scripts/batch).
 RUN mkdir -p /etc/opt/chrome/policies/managed

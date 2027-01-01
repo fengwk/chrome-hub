@@ -62,7 +62,7 @@ chrome-hub-server（Go 单二进制 + SQLite，Docker 单机部署）
 | 仓库 | 内容 |
 |---|---|
 | `chrome-hub`（本仓库） | `chrome-hub-server`、`chrome-hub-cli`、部署文件、设计文档和[通用 Agent Skill](../skills/chrome-hub/SKILL.md) |
-| `fengwk/chrome-use`（fork，`dev` 分支） | WS/SSE 捕获功能（§4.11），提 PR 给上游，合入后切回官方 release |
+| [leeguooooo/chrome-use](https://github.com/leeguooooo/chrome-use) | 官方 Linux x64 CLI，由镜像固定版本，通过 CDP 驱动 Chrome，包括 WS/SSE 捕获与下载（§4.11） |
 
 通用 Skill 是可选的 CLI 使用指南。站点脚本、业务 Skill 和它们的运行时依赖在平台之外独立维护，只通过公开 CLI 或 HTTP API 调用平台。平台的构建、部署、测试和发版均不依赖这些工作流。
 
@@ -96,8 +96,8 @@ chrome-hub-server（Go 单二进制 + SQLite，Docker 单机部署）
 
 | 规则 | 内容 | 原因 |
 |---|---|---|
-| 拒绝的全局 flag | `--session --browser --cdp --executable-path --extension --init-script --profile --state --session-name --proxy --proxy-bypass --args -p --provider --engine --config --download-path --screenshot-dir --user-data-dir --launch --new --auto-connect --allow-file-access --force --no-choosebrowser --remember` | 会改变浏览器连接、进程、本地持久化配置或 Profile 绑定，或者读写宿主路径。`--session` 和 `--browser` 由服务端注入 |
-| 拒绝的命令与子命令 | `install upgrade extension connect reconnect daemon mcp stream mobile dashboard doctor profiles browsers session sessions adopt status auth jev`；子命令 `tab adopt`、`close --all`、`skills install/update/refresh`、`site add/update/remove`；环境变量读取 flag `--arg-env`、`--from-env`；`batch` 中的每条子命令递归应用同一套守卫 | 管理本机安装、跨 session 接管或关闭别人的 tab、在服务端拉取代码、探测容器环境变量或经 `batch` 绕过守卫。`browsers` 和 `session` 由 hub 自己实现 |
+| 拒绝的全局 flag | `--session --browser --cdp --executable-path --extension --init-script --profile --state --session-name --proxy --proxy-bypass --args -p --provider --engine --config --download-path --screenshot-dir --user-data-dir --launch --new --auto-connect --allow-file-access --force --no-choosebrowser --remember --action-policy --allowed-domains --no-tab-group` | 禁止调用方更改连接、进程、Profile 绑定或读取宿主策略文件。`--allowed-domains` 需要独立 `--launch`；`--no-tab-group` 仅用于扩展中继，均不适用于 Hub 的 CDP 直连。`--browser` 由 Hub 选路，`--session` 和 `--cdp` 由服务端注入 |
+| 拒绝的命令与子命令 | `install upgrade extension connect reconnect daemon mcp stream mobile dashboard doctor profiles browsers session sessions adopt status auth jev`；子命令 `tab adopt`、`tab list --all`（含 `tabs --all`）、`close --all`、`skills install/update/refresh`、`site add/update/remove`；环境变量读取 flag `--arg-env`、`--from-env`；`batch` 中的每条子命令递归应用同一套守卫 | 管理本机安装、跨 session 枚举、接管或关闭别人的 tab、在服务端拉取代码、探测容器环境变量或经 `batch` 绕过守卫。`browsers` 和 `session` 由 hub 自己实现 |
 | `file://` | 参数中含 `file://`（不区分大小写）即拒绝；Chrome 策略再兜一层 | 防止读取服务器本地文件 |
 | 路径参数 | 带路径的参数（见 §4.5 的表）必须是工作目录内的相对路径：不能是绝对路径，不能含 `..`，解析后不能经由符号链接逃出工作目录 | 防止上传或写出工作目录以外的文件 |
 
@@ -126,12 +126,12 @@ chrome-hub-server（Go 单二进制 + SQLite，Docker 单机部署）
 
 | 方向 | 涉及的参数（来自 chrome-use 用法，升级门禁会核对） | CLI 怎么做 |
 |---|---|---|
-| 输入 | `upload <sel> <files...>`、`eval/fill/keyboard inserttext --file`、`script <file>`、`teach replay <file>`、`state load <path>`、`cookies set --curl <file>`、`diff screenshot/snapshot --baseline <file>` | 计算 sha256，`PUT .../files/in/{sha256}` 上传（幂等，同一文件只传一次）；把参数改写成 `in/<sha256>/<文件名>` |
+| 输入 | `upload <sel> <files...> [--expect-origin <origin>]`（来源不是文件）、`eval/fill/keyboard inserttext --file`、`script <file>`、`teach replay <file>`、`state load <path>`、`cookies set --curl <file>`、`diff screenshot/snapshot --baseline <file>` | 计算 sha256，`PUT .../files/in/{sha256}` 上传（幂等，同一文件只传一次）；把参数改写成 `in/<sha256>/<文件名>` |
 | 标准输入 | `--stdin`、`script -` | 读取本机 stdin，放进请求的 `stdin` 字段 |
 | 输出 | `download <sel> <path>`、`download-url <url> [path]`、`wait --download [path]`、`screenshot [sel] [path]`、`pdf <path>`、`state save <path>`、`network har stop [path]`、`record start/stop/restart [path]`、`trace start/stop [path]`、`canvas capture [sel] [path]`、`diff screenshot --output <file>`、`--with-screenshot <path>` | 把参数改写成 `out/exec-<请求标识>/<序号>/<文件名>`，记下“服务端路径 → 本机路径”的映射。`record` 跨命令比较路径，保留稳定的 `out/<序号>/<文件名>` |
 
 - **回传**：exec 执行前服务端先快照工作目录（不含 `in/`）的 `(path, size, mtime_ns)`；仅当命令退出码为 0，服务端才将新增或变化的文件纳入 `artifacts`（相对路径、大小、sha256）。`out/exec-` 下只回传本次请求显式指定的文件，排除其他请求晚到的产物。CLI 遇到命令失败不回传，截图、PDF、下载等同步命令缺少指定产物时报告交付失败。CLI 逐个调用 `GET .../files/{path}`（支持 Range 续传）：先写 `<目标>.part`，校验大小和 SHA-256 后原子改名，缺少有效摘要时拒绝交付。有映射的写回原本机路径；没有映射的（如 `script` 里 `cu.screenshot('a.png')` 生成的）默认写到本机 cwd 下的相对路径（若目标已存在则不静默覆盖，自动加唯一后缀或由显式映射控制）。
-- **下载超时与 `wait --download` 对齐（压测发现）**：上游 `chrome-use` 当前 `handle_download` 硬编码 30 秒超时、`handle_waitfordownload` 未设下载目录也未搬运文件、`client_overall_ceiling` 默认 180 秒。服务端先通过 Profile 级下载锁避免目录竞争，并在 `fengwk/chrome-use` fork 中一并修复上述 3 项（支持 `--timeout`、`wait --download` 落盘到目标路径、放宽大下载整体超时上限）并提上游 PR。
+- **上传来源**：`upload --expect-origin` 指定获准接收文件的 origin（协议、主机和可选端口）。客户端将文件传给 Hub，容器内的官方 CLI 在交给页面前核对控件来源。拒绝交付不等于 Hub 未接收中转文件。
 - `screenshot` 和 `canvas capture` 的位置参数既可能是选择器也可能是路径。CLI 按 chrome-use 自己的判定规则区分（`cli/src/commands.rs` 的 `screenshot_arg_is_image_path` 及单参数判定），并在单元测试中固定这些用例。
 - 每个 Session 的工作目录默认配额 2 GiB，超出时 exec 返回 `quota_exceeded`。
 
@@ -198,24 +198,16 @@ chrome-hub-server（Go 单二进制 + SQLite，Docker 单机部署）
 ### 4.10 存储、构建与可观测性
 
 - SQLite（WAL 模式、单连接）。三张表：`profiles`、`api_keys`、`settings`。使用纯 Go 驱动，不依赖 cgo。
-- `deploy/artifacts.lock.env` 统一固定 Google Chrome 版本、chrome-use release 的 URL 和 sha256。PR 合入前指向 `fengwk/chrome-use` 的 release。
+- `deploy/artifacts.lock.env` 固定 Google Chrome 与官方 `chrome-use` 的版本、下载地址和 SHA-256。镜像构建时核对摘要、CLI 版本和所需子命令；禁止运行时自动升级。Hub 客户端另行发布，不在用户机器上安装 `chrome-use`。
 - 日志用标准库 `log/slog` 输出 JSON，统一带 `request_id`、`browser`、`session`、`exec_id` 字段。
 - `/healthz` 返回存活状态和版本。`/metrics` 提供各 Profile 状态、Chrome 内存、Session 和 tab 数、工作目录占用。
 
-### 4.11 chrome-use fork：WS/SSE 捕获与下载修复
+### 4.11 官方 chrome-use：流捕获与下载
 
-- **WS/SSE 捕获（先在上游开 issue 对齐接口，再写代码）**：草案 `network ws start|read|stop [--url <pattern>]` 和 `network sse start|read|stop [--url <pattern>]`，风格与现有的 `network har start|stop` 一致；`read` 支持游标续读。
-- 实现方式与 chrome-use 现有功能一致：放在 `cli/src/native/` 的 network 领域，复用 `DaemonState` 已有的 `Network.enable`、iframe 会话和事件分发。WS 订阅 `Network.webSocketFrameSent/Received`；SSE 先用 `Network.streamResourceContent` 取已缓冲的部分，再接收 `Network.dataReceived` 的增量。
-- **直连 CDP 下载与长任务超时修复（独立 PR 提给上游）**：
-  - `handle_download` 支持 `--timeout` 覆盖默认 30 秒硬编码；
-  - `handle_waitfordownload` 补齐 `Browser.setDownloadBehavior` 并将下载完成的 GUID 文件搬运到目标 `path`（避免静默返回不存在的路径）；
-  - `client_overall_ceiling` 对 `download` / `waitfordownload` / `script` 按显式超时放宽（不再被 180 秒截断）。
-- 遵守上游 `AGENTS.md` 的硬性要求：
-  - 不调用 `Runtime.enable`，不向页面注入任何东西；
-  - 缓冲区有上限，淘汰时报 `dropped`，单块过大时标记 `truncated`；
-  - `Network.loadingFailed` 和启动失败都显式报错，不能静默返回空结果。
-- 扩展 relay 同样支持：`extensions/ab-connect/cdp-event-filter.js` 改为只在 SSE 捕获开启时转发 `Network.dataReceived`。
-- 同一个 PR 内补齐 `--help`（`cli/src/output.rs`）、README 中英文版、`skill-data/core/references`、`docs/` 与 `docs/en/`，以及本地回环测试。
+- 服务端使用官方发布的 CLI 直连 Profile 的 CDP，不安装 Native Messaging Host 或浏览器扩展。`chrome-use` 的 Session 辅助文件回收与 §4.4 的 Hub 工作目录保留期相互独立。
+- `network ws` 和 `network sse` 在同一 Session 中先 `start`，再触发页面请求。`read --cursor` 使用上一页的 `data.nextCursor`，`stop` 排出剩余事件。检查 `missed`、`dropped`、`truncated` 和错误事件，不能根据缺失记录推断请求未发生。
+- 首选 `download <selector> <path> --timeout <ms>`，由同一条命令监听、点击和落盘。`wait --download <path>` 只为随后开始的下载指定目标；不带路径可追踪当前页面仍在进行的下载，不能找回已经完成的文件。
+- Chrome 的下载行为按 Profile 生效，Hub 通过下载锁避免目录竞争。官方 CLI 只交付已匹配下载 GUID 的文件。识别前丢事件或确认前断流返回 `action_outcome_unknown`，先核对下载记录，不自动重发。
 
 ## 5. HTTP API
 
@@ -248,7 +240,7 @@ internal/runtime/         Profile 进程组管理（M1）
 internal/session/         Session 状态、容量、空闲回收、工作目录（M1）
 internal/store/           SQLite（M1）
 deploy/                   Dockerfile、artifacts.lock.env、Chrome 策略（M0）
-skills/chrome-hub/        通用 Agent Skill 和命令参考（纯 Markdown）
+skills/chrome-hub/        通用 Agent Skill、命令参考与 Node.js 包装器
 ```
 
 依赖与模块原则：
@@ -290,7 +282,6 @@ skills/chrome-hub/        通用 Agent Skill 和命令参考（纯 Markdown）
 | M1 服务端（**已完成**） | `store`、`auth`、`argspec`、`guard`、`runtime`、`session`、`server`、多阶段 `Dockerfile`（[scripts/m1-verify.sh](../scripts/m1-verify.sh)） | **6/6 通过**：双真实 Chrome Profile 运行、Profile 级 Key 过滤与 403 隔离、多 Session 隔离与 429 `profile_busy`、透明上传/截图/206 Range 校验、`/metrics` 与密钥零泄露日志、`SIGTERM` 退出码 0 |
 | M2 CLI（**已完成**） | `hubcli` 透明文件上传去重、输出改写与 Range 续传下载、`--stdin` / `script -` / heredoc 透传（[scripts/m2-verify.sh](../scripts/m2-verify.sh)） | **5/5 通过**：真实 `bin/chrome-hub-cli` 驱动容器完成 `status` / `browsers` / `open` / 本地 `upload` / `screenshot` / `download` / `eval --stdin` / `script -`（含未映射产物回传） / JS heredoc / `session stop` |
 | M3 交付（**已完成**） | `vnc`（30s 单次消费票据 + Origin 校验 + WebSocket-to-RFB 代理）、`webui`（`go:embed` 统一 Light 陶土 / Dark 终端 Token + 自托管 noVNC）、`deploy/docker-compose.yml`（[scripts/m3-verify.sh](../scripts/m3-verify.sh)） | **4/4 通过**：真实 Chrome 驱动管理页登录、Light/Dark 计算 Token 与零硬编码测试全过、实时 noVNC 连接真实 `x11vnc`（`1280x900` canvas `已连接`）、403 跨源/401 伪造票据拦截与日志零泄露 |
-| 并行 | chrome-use fork 的 WS/SSE PR | 上游 issue 确认接口后提交 |
 | 通用 Skill | 远程浏览器操作指南、独立安装脚本 | `make test-skill` 验证入口和安装行为 |
 
 ## 10. 风险与待定项
@@ -300,7 +291,6 @@ skills/chrome-hub/        通用 Agent Skill 和命令参考（纯 Markdown）
 | 直连 CDP 的风控表现不如扩展 relay | 部分站点可能识别为自动化 | M0 实测。若有站点不过，再评估为该 Profile 改用扩展 relay |
 | `script` 内部可引用工作目录外的路径 | Key 持有者能读到 Chrome 用户可读的文件 | 已按“Key 可信”接受 |
 | chrome-use 迭代很快（90 天约 1700 个提交） | 升级可能改变行为 | 固定版本；升级走门禁和风控回归 |
-| WS/SSE PR 未被上游合入 | 需要长期维护 fork | 实现方式与上游一致，定期 rebase |
 | 服务端重启后会话丢失 | 进行中的任务中断 | 有意取舍；调用方需能安全重做 |
 | **待定**：项目许可证 | — | 由维护者决定后补 `LICENSE` |
 | **待定**：chrome-use 站点适配器包（`site` 命令）在服务端的同步策略 | 自动同步会在服务端拉取代码 | V1 关闭自动同步，只允许运行镜像内固定版本的适配器；M1 前确认 |

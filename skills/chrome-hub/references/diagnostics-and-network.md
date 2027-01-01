@@ -107,5 +107,6 @@ hub=("${ch[@]}" --browser "${browser:?未选择 Profile}" --session "${session:?
 | `stale_ref` / 元素未找到 | 页面跳转或重渲染使旧 `@eN` 失效；重新执行 `snapshot -i` 获取新引用 |
 | `page_not_rendered` | 客户端渲染页尚未输出正文；等待具体业务选择器或接口完成后再 `read` |
 | `download-url` 报需要扩展 `ab-connect` | 纯 CDP 模式下 `download-url` 仅支持 `blob:`；普通 HTTP(S) 文件请改用 `download <selector> <本地路径> --timeout <ms>` |
-| `wait --download` 超时未抓到文件 | `wait --download` 仅监听调用之后开始的新下载，无法获取之前已完成的文件；优先改用单条 `download <selector> <本地路径> --timeout <ms>` |
+| `upload_origin_mismatch` / `upload_origin_unverified` | 先核对 `--expect-origin` 与文件控件来源、跳转和 iframe。无法确认授权来源时停止，不要降级为无检查上传 |
+| `wait --download` 超时未抓到文件 | 指定路径只接收随后开始的新下载；不带路径可跟踪当前页仍在进行的下载，不能找回已完成文件。结果不明时先查记录，不重复点击；新任务优先 `download <selector> <本地路径> --timeout <ms>` |
 | `console` / `errors` 返回空数组 | `chrome-hub` 默认关闭 `Runtime.enable` 以维持隐蔽性；按本文件第 1 节改用 `network requests` 结合 `addinitscript` + `eval` 采集异常 |

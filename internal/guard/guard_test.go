@@ -8,6 +8,19 @@ import (
 	"github.com/fengwk/chrome-hub/internal/wire"
 )
 
+// Global boolean arguments must not hide a command or shift its paths.
+func TestOfficialFlags(t *testing.T) {
+	rules := GlobalFlagPolicies()
+	if r, ok := rules["--no-tab-group"]; !ok || r.Policy != FlagDeny || r.TakesValue {
+		t.Errorf("missing boolean --no-tab-group: %+v", r)
+	}
+	for _, name := range []string{"--allowed-domains", "--action-policy"} {
+		if r := rules[name]; r.Policy != FlagDeny || !r.TakesValue {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+}
+
 func TestValidateExecArgvAllowed(t *testing.T) {
 	cases := [][]string{
 		{"open", "https://example.com"},
@@ -18,6 +31,8 @@ func TestValidateExecArgvAllowed(t *testing.T) {
 		{"--with-screenshot", "out/1/shot.png", "click", "@e2"},
 		{"--with-screenshot=out/1/shot.png", "click", "@e2"},
 		{"upload", "@e1", "in/abc/a.png"},
+		{"upload", "@e1", "--expect-origin", "https://Example.com:443/", "in/a", "--json", "--", "--no-tab-group"},
+		{"batch", "upload @e1 in/a --expect-origin=http://localhost:8080 -- --expect-origin"},
 		{"download", "@e2", "out/1/video.mp4"},
 		{"close"},
 		{"done"},
@@ -41,6 +56,17 @@ func TestValidateExecArgvRejected(t *testing.T) {
 		wantCode string
 	}{
 		{"empty", nil, wire.CodeInvalidRequest},
+		{"launch only", []string{"--allowed-domains", "example.com", "snapshot"}, wire.CodeFlagNotAllowed},
+		{"policy with spaces", []string{"snapshot", "--action-policy=my policy.json"}, wire.CodeFlagNotAllowed},
+		{"batch policy path", []string{"batch", "snapshot --action-policy=policy.json"}, wire.CodeFlagNotAllowed},
+		{"bool before management", []string{"--no-tab-group", "false", "install"}, wire.CodeFlagNotAllowed},
+		{"batch bool before takeover", []string{"batch", "--no-tab-group tab adopt t1"}, wire.CodeFlagNotAllowed},
+		{"bool before path", []string{"--no-tab-group", "true", "pdf", "../out"}, wire.CodeFlagNotAllowed},
+		{"other command path", []string{"pdf", "--expect-origin", "../out"}, wire.CodePathNotAllowed},
+		{"batch upload path", []string{"batch", "upload @e1 --expect-origin https://example.com ../a"}, wire.CodePathNotAllowed},
+		{"duplicate origin", []string{"upload", "@e1", "a", "--expect-origin=https://a.test", "--expect-origin", "https://b.test"}, wire.CodeInvalidRequest},
+		{"missing origin", []string{"upload", "@e1", "a", "--expect-origin", "--", "b"}, wire.CodeInvalidRequest},
+		{"bad origin", []string{"batch", "upload @e1 a --expect-origin=https://example.com/path"}, wire.CodeInvalidRequest},
 		{"only flags", []string{"--json"}, wire.CodeInvalidRequest},
 		{"denied --cdp", []string{"--cdp", "9222", "open", "https://example.com"}, wire.CodeFlagNotAllowed},
 		{"denied --cdp=", []string{"--cdp=ws://127.0.0.1:9222", "open", "https://example.com"}, wire.CodeFlagNotAllowed},
@@ -59,6 +85,8 @@ func TestValidateExecArgvRejected(t *testing.T) {
 		{"denied command adopt", []string{"adopt", "https://example.com"}, wire.CodeCommandNotAllowed},
 		{"hub-owned browsers", []string{"browsers"}, wire.CodeCommandNotAllowed},
 		{"hub-owned session", []string{"session", "list"}, wire.CodeCommandNotAllowed},
+		{"profile inventory", []string{"tab", "list", "--all", "--owner", "session"}, wire.CodeCommandNotAllowed},
+		{"batch inventory", []string{"batch", "tabs --all --host example.com"}, wire.CodeCommandNotAllowed},
 		{"denied subcommand tab adopt", []string{"tab", "adopt", "t1"}, wire.CodeCommandNotAllowed},
 		{"denied subcommand close --all", []string{"close", "--all"}, wire.CodeCommandNotAllowed},
 		{"denied subcommand close -a", []string{"close", "-a"}, wire.CodeCommandNotAllowed},

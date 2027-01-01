@@ -102,7 +102,13 @@ pass "status & browsers succeeded"
 log "2. chrome-hub-cli open & transparent local upload"
 printf 'LOCAL_AGENT_UPLOAD_CONTENT' >"$TMP_DIR/brief.txt"
 "$CLI" --session agent1 open "http://127.0.0.1:18999/" --json | jq -e '.success == true' >/dev/null || fail "cli open failed"
-"$CLI" --session agent1 upload '#file-inp' "$TMP_DIR/brief.txt" --json | jq -e '.success == true' >/dev/null || fail "cli upload failed"
+# An origin is not a second input path. Check both delivery and refusal in Chrome.
+if DENIED="$("$CLI" --session agent1 upload '#file-inp' "$TMP_DIR/brief.txt" --expect-origin https://wrong.example --json)"; then
+  fail "upload to an unexpected origin succeeded"
+fi
+jq -e '.success == false and .code == "upload_origin_mismatch"' <<<"$DENIED" >/dev/null || fail "upload did not reach the origin check"
+"$CLI" --session agent1 eval 'document.querySelector("#file-inp").files.length' --json | jq -e '.data.result == 0' >/dev/null || fail "refused upload changed the file input"
+"$CLI" --session agent1 upload '#file-inp' "$TMP_DIR/brief.txt" --expect-origin http://127.0.0.1:18999 --json | jq -e '.success == true' >/dev/null || fail "cli upload failed"
 sleep 0.3
 UPLOADED_TEXT="$("$CLI" --session agent1 get text '#file-out' --json | jq -r '.data.text // .data')"
 [ "$UPLOADED_TEXT" = "brief.txt|LOCAL_AGENT_UPLOAD_CONTENT" ] || fail "upload not reflected in DOM: $UPLOADED_TEXT"
@@ -116,7 +122,7 @@ PNG_MAGIC="$(head -c 8 "$SHOT_LOCAL" | od -An -tx1 | tr -d ' \n')"
 [ "$PNG_MAGIC" = "89504e470d0a1a0a" ] || fail "invalid PNG written locally: $PNG_MAGIC"
 
 DL_LOCAL="$TMP_DIR/out/sample.txt"
-"$CLI" --session agent1 download '#dl-link' "$DL_LOCAL" --json | jq -e '.success == true' >/dev/null || fail "cli download failed"
+"$CLI" --session agent1 download '#dl-link' "$DL_LOCAL" --timeout 60000 --json | jq -e '.success == true' >/dev/null || fail "cli download failed"
 [ -f "$DL_LOCAL" ] || fail "downloaded file missing locally: $DL_LOCAL"
 [ "$(cat "$DL_LOCAL")" = "DOWNLOADED_FROM_REMOTE_CHROME_OK" ] || fail "downloaded content mismatch: $(cat "$DL_LOCAL")"
 pass "Transparent screenshot (PNG verified) and browser download landed at exact local paths"

@@ -48,6 +48,8 @@ export CHROME_HUB_ADMIN_KEY="$(openssl rand -hex 24)"
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
+镜像使用 [官方 chrome-use CLI](https://github.com/leeguooooo/chrome-use/releases) 直连 CDP，版本和 SHA-256 由 [运行时锁文件](deploy/artifacts.lock.env) 固定。服务端和远程调用方都无需安装 Chrome 扩展或 Native Messaging Host。升级已有容器前，先结束活跃任务并保留原 `/data` 挂载及凭据。
+
 打开浏览器访问 `http://127.0.0.1:8080/`（生产建议经反向代理暴露 HTTPS 并配置 `CHROME_HUB_ALLOWED_ORIGINS`）：
 
 1. 使用 `CHROME_HUB_ADMIN_KEY` 登录管理端（支持 Light 陶土 / Dark 终端 / 跟随系统切换）；
@@ -64,19 +66,22 @@ export CHROME_HUB_KEY="chk_..."
 ./bin/chrome-hub-cli browsers
 ./bin/chrome-hub-cli --browser work --session task1 open https://example.com
 ./bin/chrome-hub-cli --browser work --session task1 screenshot ./shot.png
-./bin/chrome-hub-cli --browser work --session task1 upload '#file' ./brief.pdf
+# 在已获授权且包含该控件的上传页执行；来源需与实际站点一致
+./bin/chrome-hub-cli --browser work --session task1 upload '#file' ./brief.pdf --expect-origin https://example.com
 ./bin/chrome-hub-cli --browser work --session task1 session stop task1
 ```
 
 ### 4. 给 Agent 安装通用 Skill（可选）
 
-直接使用 CLI 或 HTTP API 不需要任何 Skill。官方 [chrome-hub Skill](skills/chrome-hub/SKILL.md) 只包含使用指南和命令参考，不依赖 Node.js。让 Agent 能从 `PATH` 找到已配置的 `chrome-hub-cli`，然后在本仓库根目录执行：
+直接使用 CLI 或 HTTP API 不需要 Skill 或 Node.js。[chrome-hub Skill](skills/chrome-hub/SKILL.md) 的包装器使用 Node.js 18+，可复用已安装的 `chrome-hub-cli` 或下载校验发行包。安装技能时在本仓库根目录执行：
 
 ```bash
 bash scripts/install-skill.sh
 ```
 
 脚本将 `skills/chrome-hub` 软链到 `~/.agents/skills/chrome-hub` 和 `~/.claude/skills/chrome-hub`。默认保留已有同名项；仓库移动后可用 `--force` 更新软链，不会覆盖普通文件或目录。使用其他 Agent 时，可复制整个 `skills/chrome-hub` 目录到其技能目录。
+
+更新服务端不会更新客户端。使用 `upload --expect-origin` 前请将服务端及 `chrome-hub-cli` 一起升级到 `v0.1.0-alpha.6` 或更新版本。使用包装器的用户按[配置说明](skills/chrome-hub/scripts/README.md)更新并核对实际命中的客户端。
 
 运行 `make test-skill` 可在临时 HOME 下验证安装，不连接浏览器。
 

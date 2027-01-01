@@ -115,6 +115,41 @@ func TestInspectAllPathCommands(t *testing.T) {
 	}
 }
 
+// Only the files change; the origin is an option after the selector and before --.
+func TestUploadOrigin(t *testing.T) {
+	for _, argv := range [][]string{
+		{"--json", "upload", "@e1", "--expect-origin", "https://a.test", "a", "b"},
+		{"upload", "@e1", "a", "--expect-origin=https://a.test", "b", "--json"},
+		{"upload", "@e1", "a", "b", "--expect-origin", "https://a.test/"},
+		{"upload", "@e1", "a", "--", "--expect-origin"},
+		{"upload", "--", "@e1", "a", "--expect-origin"},
+	} {
+		hits := Inspect(argv)
+		if CommandName(argv) != "upload" || len(hits) != 2 || hits[0].Value != "a" || (hits[1].Value != "b" && hits[1].Value != "--expect-origin") {
+			t.Errorf("%v: %+v", argv, hits)
+		}
+	}
+}
+
+// Even a trailing invalid option must fail before the first upload callback.
+func TestUploadOriginInvalid(t *testing.T) {
+	for _, tail := range [][]string{
+		{"--expect-origin"}, {"--expect-origin="}, {"--expect-origin", "--json"},
+		{"--expect-origin", "example.com"}, {"--expect-origin=https://u@example.com"},
+		{"--expect-origin=https://a.test?"}, {"--expect-origin=https://a.test#"},
+		{"--expect-origin=https://a.test:65536"}, {"--expect-origin=https://a.test/.."},
+		{"--expect-origin=https://a.test", "--expect-origin", "https://b.test"},
+	} {
+		_, err := Rewrite(append([]string{"upload", "@e1", "a"}, tail...), func(PathArg) (string, error) {
+			t.Fatalf("unexpected transfer for %v", tail)
+			return "", nil
+		})
+		if err == nil {
+			t.Errorf("accepted %v", tail)
+		}
+	}
+}
+
 func TestRewritePreservesInlineEq(t *testing.T) {
 	orig := []string{"--with-screenshot=local.png", "upload", "@e1", "/tmp/a.png"}
 	rewritten, err := Rewrite(orig, func(p PathArg) (string, error) {

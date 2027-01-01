@@ -148,14 +148,11 @@ export function runPassthrough(binPath, args, {
 
     let captured = '';
 
-    child.stdout.on('data', (chunk) => {
-      stdout.write(chunk);
-      captured = appendTail(captured, chunk);
-    });
-    child.stderr.on('data', (chunk) => {
-      stderr.write(chunk);
-      captured = appendTail(captured, chunk);
-    });
+    // Honor backpressure and leave stderr open for the setup hint.
+    for (const [input, output] of [[child.stdout, stdout], [child.stderr, stderr]]) {
+      input.on('data', (chunk) => { captured = appendTail(captured, chunk); });
+      input.pipe(output, { end: false });
+    }
 
     const forwardSignal = (sig) => {
       try {

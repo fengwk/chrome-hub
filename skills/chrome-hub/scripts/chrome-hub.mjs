@@ -95,7 +95,7 @@ const isMain = process.argv[1] && (() => {
 
 if (isMain) {
   main().then(
-    (code) => process.exit(code),
+    (code) => { process.exitCode = code; },
     (err) => {
       const msg = err instanceof Error ? err.message : String(err);
       const readmePath = path.join(SKILL_DIR, 'scripts', 'README.md');
@@ -106,7 +106,7 @@ if (isMain) {
         'or point CHROME_HUB_BIN to a locally built chrome-hub-cli.',
         `Details: ${readmePath}`,
       ].join('\n') + '\n');
-      process.exit(1);
+      process.exitCode = 1;
     },
   );
 }

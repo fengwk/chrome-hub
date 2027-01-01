@@ -74,10 +74,10 @@ JSON
 ```bash
 "${hub[@]}" batch --bail \
   'open https://console.example.com/items' \
-  'wait tbody tr --timeout 15000' \
+  'wait "tbody tr" --timeout 15000' \
   'fill input[name="q"] demo' \
   'click button[type="submit"] --observe' \
-  'get count tbody tr'
+  'get count "tbody tr"'
 ```
 
 **边界**：`batch` 仅用于纯页面命令，不要在 `batch` 内混入 `upload`、`download`、`screenshot`、`pdf` 等本地文件操作；文件操作一律单独调用。
@@ -126,8 +126,8 @@ JS
 | **自定义下拉 / 自动补全（AntD、Element、react-select）** | 调 `select` 报非原生 `<select>` 或点外框打不开 | 直接用 `"${hub[@]}" pick <目标> --option '<可见文案>'`；它自动处理打开浮层、输入筛选、等待候选与校验回显；原生 `<select>` 用 `select` |
 | **富文本与大段多行文本（ProseMirror、Monaco、CodeMirror、Lexical）** | shell 引号转义出错或换行变提交 | 标准编辑区用 `"${hub[@]}" fill <selector> --stdin`；已聚焦的富文本编辑器用 `"${hub[@]}" keyboard inserttext --stdin` 或 `paste` 一次写入 |
 | **跨域 iframe 读取或求值** | 先跑 `frame <索引>` 再跑 `eval` 实际仍会读到主文档 | 先跑 `"${hub[@]}" frames` 获取子帧索引或 URL，再在单条命令中显式传 `--frame`：`"${hub[@]}" eval --frame 1 --stdin`（`extract` 同样支持 `--frame`） |
-| **文件上传** | 点击页面上传按钮会弹出阻塞性的系统文件框 | 不要点系统弹窗按钮，直接对页面里的 `<input type="file">` 执行 `"${hub[@]}" upload 'input[type="file"]' ./local.png`；CLI 会透明上传到远端工作区并注入控件 |
-| **文件下载** | 触发点击和监听拆开易漏事件；大文件触发 30 秒默认超时 | 首选用单条命令原子完成监听、点击、等待和回传：`"${hub[@]}" download '#export' ./report.csv --timeout 120000`；`wait --download <本机路径> --timeout <ms>` 只监听调用之后新开始的下载，不能取回之前已完成的文件；下载后核对本机文件存在且大小非零 |
+| **文件上传** | 点击页面上传按钮会弹出阻塞性的系统文件框 | 确认允许文件经 Hub 中转并交给目标站点后，直接用 `"${hub[@]}" upload 'input[type="file"]' ./local.png --expect-origin https://console.example.com`。按授权填协议、主机和非默认端口，不带路径。来源校验发生在交给页面前，不能阻止文件传到 Hub。核对页面附件回显；来源不符或不可验证时停止，不要去掉限制重试 |
+| **文件下载** | 触发点击和监听拆开易漏事件；大文件触发 30 秒默认超时 | 首选用单条命令监听、点击、等待和回传：`"${hub[@]}" download '#export' ./report.csv --timeout 120000`；`wait --download <本机路径> --timeout <ms>` 只监听调用之后新开始的下载，不能取回之前已完成的文件；下载后核对本机文件存在且大小非零 |
 | **页面遮挡 / 视口外元素** | `click` 报 `element_occluded` 且未真正点击 | 先关闭遮挡弹窗或滚动目标入视口（`scrollintoview <sel>`），不要原地盲目重复点击或改用硬编码坐标点击 |
 | **原生弹窗（`alert`/`confirm`/`prompt`）** | `alert` 和 `beforeunload` 默认自动确认；`confirm`/`prompt` 需显式处理 | 遇到阻塞弹窗用 `"${hub[@]}" dialog accept [文本]` 或 `dialog dismiss`；需人工控制 `alert` 时可加 `--no-auto-dialog` |
 | **多标签页管理** | 误切或误关其他标签页 | 用 `"${hub[@]}" tab list` 查看本会话拥有的稳定 ID（`t1`、`t2`），用 `open --new-tab <url>` 新建、`tab select t2` 切换（仅需前台可见性渲染时加 `--activate`）、`tab close t2` 关闭；不要按位置下标猜 Tab |
